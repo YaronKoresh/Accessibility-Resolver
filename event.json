@@ -1,0 +1,1 @@
+{"action":"closed","number":40,"pull_request":{"number":40,"title":"Fix WCAG check logic and docs","user":{"login":"YaronKoresh"},"head":{"ref":"fix/logic-and-docs-overhaul","sha":"c7cfd41c0b126ccd7cfb5589a63a664bd78e2c7a"},"merged":true}}
