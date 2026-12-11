@@ -1,3 +1,5 @@
+const { stripHtmlComments } = require("./utils.cjs");
+
 const KIND_RANK = Object.freeze({
   internal: 0,
   change: 1,
@@ -78,10 +80,8 @@ const CHANGELOG_ENTRY_PATTERN = /^\s*[-*]\s+\S/;
 const CHANGELOG_SECTION_PATTERN = /^###\s+(.+?)\s*$/;
 const CHANGELOG_RELEASE_PATTERN = /^##\s+(?!#)/;
 const HUNK_HEADER_PATTERN = /^@@ -\d+(?:,\d+)? \+(\d+)(?:,\d+)? @@(.*)$/;
-const HTML_COMMENT_PATTERN = /<!--[\s\S]*?-->/g;
-
 function withoutHtmlComments(text) {
-  return String(text || "").replace(HTML_COMMENT_PATTERN, "");
+  return stripHtmlComments(text);
 }
 
 function conventionalVotes(source, text, detail) {

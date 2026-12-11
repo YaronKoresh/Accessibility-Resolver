@@ -20,6 +20,20 @@ function readJson(filePath) {
   return JSON.parse(fs.readFileSync(filePath, "utf8"));
 }
 
+const HTML_COMMENT_PATTERN = /<!--[\s\S]*?-->/g;
+const HTML_COMMENT_OPEN = "<!--";
+
+function stripHtmlComments(value) {
+  let text = asString(value);
+  let previous;
+  do {
+    previous = text;
+    text = text.replace(HTML_COMMENT_PATTERN, "");
+  } while (text !== previous);
+  const unclosed = text.indexOf(HTML_COMMENT_OPEN);
+  return unclosed === -1 ? text : text.slice(0, unclosed);
+}
+
 function writeJson(filePath, value) {
   fs.writeFileSync(filePath, JSON.stringify(value, null, 2), "utf8");
 }
@@ -34,6 +48,7 @@ module.exports = {
   formatBulletLines,
   humanizeIdentifier,
   readJson,
+  stripHtmlComments,
   writeJson,
   writeText
 };

@@ -1,4 +1,5 @@
 const fs = require("fs");
+const { stripHtmlComments } = require("./utils.cjs");
 
 const { scoreDeterministicEvidence } = require("./measurement/scorer.cjs");
 const {
@@ -1090,7 +1091,7 @@ function hasBreakingChangeEvidence(normalizedPath, patch) {
 }
 
 function hasBugFixIssueReference(bodyText) {
-  return BUG_FIX_ISSUE_REFERENCE_PATTERN.test(String(bodyText || "").replace(/<!--[\s\S]*?-->/g, ""));
+  return BUG_FIX_ISSUE_REFERENCE_PATTERN.test(stripHtmlComments(bodyText));
 }
 
 function deriveTitleSignals(prSignalText, prBodyText = "") {
