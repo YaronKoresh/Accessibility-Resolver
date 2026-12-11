@@ -1,0 +1,1 @@
+{"action":"closed","number":29,"pull_request":{"number":29,"title":"Add PR event recorder workflows and other workflow improvements","user":{"login":"YaronKoresh"},"head":{"ref":"ci/add-pr-events","sha":"ff06b242540e9a80e74290cbc2b4df484be08659"},"merged":true}}
