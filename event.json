@@ -1,0 +1,1 @@
+{"action":"closed","number":34,"pull_request":{"number":34,"title":"meta: bump typescript from 6.0.3 to 7.0.2","user":{"login":"dependabot[bot]"},"head":{"ref":"dependabot/npm_and_yarn/typescript-7.0.2","sha":"8a7f74c73077d83b0ad6bdb5529c8f2b4a4f4501"},"merged":false}}
