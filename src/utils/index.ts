@@ -429,11 +429,14 @@ export const hasAriaLabelledby = (el: Element): boolean => {
   if (!labelledby) return false;
 
   const root: Node = el.getRootNode?.() ?? document;
+  const inShadowRoot: boolean =
+    root.nodeType === 11 && Boolean((root as ShadowRoot).host);
   const findById = (id: string): HTMLElement | null => {
     const scoped: Element | null =
       typeof (root as Document | ShadowRoot).getElementById === "function"
         ? (root as Document | ShadowRoot).getElementById(id)
         : null;
+    if (inShadowRoot) return scoped as HTMLElement | null;
     return (scoped ?? document.getElementById(id)) as HTMLElement | null;
   };
 

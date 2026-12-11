@@ -1,9 +1,9 @@
 # Accessibility Resolver
 
-**A comprehensive, real-time browser script for automated web accessibility checks, auto-fixes, and user-controlled accessibility enhancements.**
+**A browser script that checks a page against WCAG 2.2 rules, fixes what it safely can, and keeps checking as the page changes.**
 
 [![License: MIT](https://img.shields.io/badge/License-MIT-blue.svg)](https://opensource.org/licenses/MIT)
-[![WCAG 2.1](https://img.shields.io/badge/WCAG-2.1%20AA-green.svg)](https://www.w3.org/WAI/WCAG21/quickref/)
+[![WCAG 2.2](https://img.shields.io/badge/WCAG-2.2-green.svg)](https://www.w3.org/TR/WCAG22/)
 
 ---
 
@@ -13,9 +13,8 @@
 - [Features](#features)
 - [Installation](#installation)
 - [Usage](#usage)
-- [Accessibility Menu](#accessibility-menu)
-- [Accessibility Profiles](#accessibility-profiles)
-- [WCAG Compliance](#wcag-compliance)
+- [API](#api)
+- [WCAG Coverage](#wcag-coverage)
 - [Configuration](#configuration)
 - [Browser Support](#browser-support)
 - [Contributing](#contributing)
@@ -26,315 +25,184 @@
 
 ## About
 
-Accessibility Resolver is a powerful JavaScript and CSS toolkit designed to automatically detect, report, and fix common web accessibility issues in real-time. Created by **Yaron Koresh**, this project helps web developers and content creators ensure their websites are accessible to all users, including those who rely on assistive technologies.
+Accessibility Resolver is a TypeScript library, shipped as a single browser script, that scans a page for accessibility problems, applies automatic fixes where they are safe, and reports everything to the browser console. Created by **Yaron Koresh**.
 
 ### Key Capabilities
 
-- **Automatic Issue Detection**: Scans your page for WCAG violations and accessibility problems
-- **Real-time Auto-fixes**: Automatically corrects many common accessibility issues
-- **User Accessibility Menu**: Provides an interactive menu for users to customize their experience
-- **Dynamic Content Monitoring**: Uses MutationObserver to handle dynamically loaded content
-- **Comprehensive Reporting**: Detailed console logs with severity levels and WCAG references
+- **Automatic checks** for WCAG 2.2 target size and focus appearance, and for broken ARIA ID references
+- **Automatic fixes** for undersized targets, missing focus indicators and repairable ARIA references
+- **Shadow DOM support**: open shadow roots are scanned, and their own styles and ID scopes are respected
+- **Live monitoring**: a MutationObserver rescans the page after DOM changes, without reacting to its own fixes
+- **Detailed reporting**: console reports grouped by severity, plus a structured report object
 
 ---
 
 ## Features
 
-### 🔍 Automatic Accessibility Checks
+### 🔍 Checks
 
-| Feature | Description |
-|---------|-------------|
-| **Contrast Ratio Analysis** | Detects and auto-fixes low contrast text for WCAG 1.4.3 compliance |
-| **Image Alt Text** | Generates meaningful alt text for images missing descriptions |
-| **Form Labels** | Ensures all form fields have proper labels and ARIA attributes |
-| **Heading Structure** | Validates and fixes heading hierarchy (H1-H6) |
-| **Link Accessibility** | Ensures links have discernible text and proper purpose |
-| **ARIA Validation** | Checks for correct ARIA usage and fixes common mistakes |
-| **Focus Indicators** | Injects visible focus styles for keyboard navigation |
-| **Landmark Roles** | Ensures proper document structure with semantic landmarks |
-| **Skip Links** | Auto-generates skip navigation for keyboard users |
-| **Viewport & Zoom** | Ensures users can zoom and scale content |
+| Check | What it does |
+|-------|--------------|
+| **Target Size (2.5.8)** | Flags interactive targets smaller than 24×24 CSS pixels, unless a 24px circle centered on each undersized target clears every other target and every other undersized target's circle, or the target sits inline in a sentence |
+| **Focus Appearance (2.4.13)** | Measures the outline or box-shadow a target gets from its `:focus` and `:focus-visible` rules: thickness of at least 2px and contrast of at least 3:1 against the background, with translucent colors blended first |
+| **ARIA ID references (4.1.2)** | Validates `aria-labelledby`, `aria-describedby`, `aria-controls`, `aria-owns`, `aria-details`, `aria-flowto`, `aria-errormessage` and `aria-activedescendant`, and reports IDs that do not exist or that sit outside the element's shadow root |
 
-### 🎛️ User Accessibility Menu
+### 🛠️ Automatic Fixes
 
-An interactive, draggable accessibility menu that provides:
-
-- **Text Size Controls**: Increase/decrease font size with fine-grained control
-- **Contrast Modes**: High contrast (light), inverted colors, dark contrast
-- **Link Highlighting**: Make all links visually prominent
-- **Enhanced Focus**: Extra-visible focus indicators for keyboard navigation
-- **Reading Aids**: Reading mask, reading line, and reading mode
-- **Animation Control**: Stop all animations and freeze GIFs
-- **Dyslexia-Friendly Font**: OpenDyslexic font for improved readability
-- **Text Spacing**: Adjust letter spacing, word spacing, and line height
-- **Cursor Options**: Large cursor and reading guide cursor
-- **Text-to-Speech**: Read page content aloud
-- **Page Structure Panel**: Navigate by headings, landmarks, and links
-
-### ♿ Accessibility Profiles
-
-Pre-configured profiles for common accessibility needs:
-
-- **Motor Impairment**: Enhanced focus, stopped animations
-- **ADHD Focus**: Stopped animations, reading mode with reading line
-- **Epilepsy Safe**: All animations and flashing content stopped
-- **Low Vision**: Increased text size, highlighted links, dark contrast
+| Fix | What it changes |
+|-----|-----------------|
+| **Target size** | Sets a 24px minimum width and height, and turns inline targets into inline-block so the minimum applies |
+| **Focus indicator** | Adds a visible `:focus-visible` outline style, inside the target's shadow root when it has one |
+| **ARIA references** | `repairARIAReference` keeps only the IDs that resolve and removes the attribute when none do |
 
 ---
 
 ## Installation
 
-### CDN Installation (Recommended)
-
-Add the following to your HTML `<head>` section:
+### CDN
 
 ```html
-<!-- Pin to a specific version for production stability -->
-<link rel="stylesheet" href="https://cdn.jsdelivr.net/gh/YaronKoresh/Accessibility-Resolver@v1.0.1/dist/index.css">
 <script src="https://cdn.jsdelivr.net/gh/YaronKoresh/Accessibility-Resolver@v1.0.1/dist/index.js" defer></script>
 ```
 
-> **Note:** For production, always pin to a specific version or commit hash to avoid unexpected breaking changes. Replace `v1.0.1` with the desired version.
+> **Note:** For production, pin a specific version or commit hash. Replace `v1.0.1` with the version you want.
 
-### Self-Hosted Installation
+### Self-Hosted
 
-1. Download both `dist/index.css` and `dist/index.js`
-2. Add them to your project:
+Download `dist/index.js` and add it to your page:
 
 ```html
-<link rel="stylesheet" href="/path/to/index.css">
 <script src="/path/to/index.js" defer></script>
 ```
 
-### NPM Installation
+### NPM
 
 ```bash
 npm install accessibility-resolver
 ```
 
-Then import in your JavaScript:
-
 ```javascript
-import 'accessibility-resolver/dist/index.css';
-import 'accessibility-resolver/dist/index.js';
+import "accessibility-resolver";
 ```
 
 ---
 
 ## Usage
 
-### Basic Usage
+Once the script loads, Accessibility Resolver:
 
-Once installed, Accessibility Resolver automatically:
-
-1. Scans the page for accessibility issues
-2. Applies auto-fixes where possible
-3. Logs detailed reports to the browser console
-4. Displays an accessibility menu button (bottom-right corner)
+1. Scans the page, including open shadow roots
+2. Applies automatic fixes
+3. Logs a report to the browser console
+4. Rescans after DOM changes
 
 ### Console Output
 
-Open your browser's developer console to see:
+- **Critical**, **Moderate**, **Minor** and **Info** groups list unresolved issues with the element, a recommendation and the WCAG criterion
+- **Auto-Fixed** counts the issues that were corrected automatically
 
-- **Critical** (❌): Severe issues that significantly impact accessibility
-- **Moderate** (⚠️): Important issues that should be addressed
-- **Minor** (💡): Suggestions for improvement
-- **Info** (ℹ️): Informational messages and recommendations
-- **Auto-Fixed** (✅): Issues that were automatically corrected
-
-### Accessing Scan Results
+### Scan Results
 
 ```javascript
-// Access all scan results programmatically
 console.log(window.accessibilityScanGlobalResults);
 ```
 
 ---
 
-## Accessibility Menu
+## API
 
-The accessibility menu appears as a circular button with an accessibility icon. Users can:
+The script exposes a global `AccessibilityResolver` object.
 
-- **Click** to open/close the menu
-- **Drag** to reposition the button and menu
-- **Use keyboard** (Tab, Enter, Escape) for full keyboard navigation
+```javascript
+const scanner = new AccessibilityResolver.AccessibilityScanner({
+  includeShadowDOM: true,
+  autoFix: false,
+  logResults: false,
+});
 
-### Menu Features
+const report = await scanner.scan(document.querySelector("main"));
+console.log(report.totalIssues, report.bySeverity, report.wcag22Results);
 
-| Feature | Description |
-|---------|-------------|
-| Increase/Decrease Text | Adjust font size in 8% increments |
-| High Contrast (Light) | White background, black text, maximum contrast |
-| Invert Colors | Invert all page colors (images preserved) |
-| High Contrast (Dark) | Black background, white text |
-| Highlight Links | Yellow background on all links |
-| Enhanced Focus | Extra-large, bright focus indicators |
-| Read Aloud | Text-to-speech for selected or all content |
-| Reading Mode | Simplified view with only main content |
-| Reading Mask | Darkens page except for cursor area |
-| Reading Line | Horizontal line following cursor |
-| Stop Animations | Pauses all CSS animations and GIFs |
-| Dyslexia Font | Applies OpenDyslexic font |
-| Letter Spacing | Increases space between letters |
-| Word Spacing | Increases space between words |
-| Line Height | Increases vertical line spacing |
-| Large Cursor | Bigger, more visible cursor |
-| Reset All | Returns all settings to default |
+scanner.setupMutationObserver((nextReport) => {
+  console.log("Rescanned", nextReport.totalIssues);
+}, document.querySelector("main"));
+```
 
----
+| Export | Purpose |
+|--------|---------|
+| `AccessibilityScanner` | Runs scans with `scan(root)` and watches a root with `setupMutationObserver(callback, root)` |
+| `quickScan(options)` | Scans the whole document once |
+| `runWCAG22Checks`, `checkTargetSize`, `checkFocusAppearance` | Run the WCAG 2.2 checks directly |
+| `autoFixWCAG22Results`, `autoFixTargetSize`, `autoFixFocusAppearance` | Apply the automatic fixes |
+| `validateARIAReferences`, `validateARIAReference`, `repairARIAReference` | Validate and repair ARIA ID references |
+| `traverseShadowDOM`, `querySelectorAllWithShadow` | Query elements across open shadow roots |
 
-## Accessibility Profiles
+### Scanner Options
 
-Quick-apply profiles for specific needs:
-
-### Motor Impairment Profile
-- ✅ Enhanced Focus
-- ✅ Stop Animations
-
-### ADHD Focus Profile
-- ✅ Stop Animations
-- ✅ Reading Mode
-- ✅ Reading Line
-
-### Epilepsy Safe Profile
-- ✅ Stop Animations
-
-### Low Vision Profile
-- ✅ Text Size +2 levels
-- ✅ Highlight Links
-- ✅ Dark Contrast
+| Option | Default | Description |
+|--------|---------|-------------|
+| `includeShadowDOM` | `true` | Scan inside open shadow roots |
+| `autoFix` | `true` | Apply automatic fixes |
+| `logResults` | `true` | Print the console report |
+| `maxShadowDepth` | `10` | Deepest nested shadow root to scan |
+| `mutationDebounceMs` | `750` | Delay before rescanning after DOM changes |
 
 ---
 
-## WCAG Compliance
+## WCAG Coverage
 
-Accessibility Resolver helps achieve compliance with:
-
-### WCAG 2.1 Level A
-- 1.1.1 Non-text Content
-- 1.3.1 Info and Relationships
-- 2.1.1 Keyboard
-- 2.4.1 Bypass Blocks
-- 2.4.2 Page Titled
-- 2.4.4 Link Purpose
-- 3.3.2 Labels or Instructions
-- 4.1.1 Parsing
-- 4.1.2 Name, Role, Value
-
-### WCAG 2.1 Level AA
-- 1.4.3 Contrast (Minimum)
-- 1.4.4 Resize Text
-- 1.4.10 Reflow
-- 2.4.6 Headings and Labels
-- 2.4.7 Focus Visible
-
-### WCAG 2.1 Level AAA
-- 1.4.6 Contrast (Enhanced)
-- 2.4.9 Link Purpose
-- 2.5.5 Target Size
+| Criterion | Level | Checked | Auto-fixed |
+|-----------|-------|---------|------------|
+| 2.5.8 Target Size (Minimum) | AA | ✅ | ✅ |
+| 2.4.13 Focus Appearance | AAA | ✅ | ✅ |
+| 4.1.2 Name, Role, Value (ARIA ID references) | A | ✅ | Via `repairARIAReference` |
 
 ---
 
 ## Configuration
 
-### JavaScript Configuration
-
-Customize behavior by modifying `AR_CONFIG` before the script loads:
-
-```javascript
-window.AR_CONFIG = {
-  MINIMUM_INTERACTIVE_ELEMENT_SIZE_PX: 24,  // Touch target size (WCAG recommends 44 for AAA)
-  CONTRAST_RATIO_AA_NORMAL_TEXT: 4.5,       // Required contrast ratio
-  MUTATION_OBSERVER_DEBOUNCE_MILLISECONDS: 750,
-  // ... see full config in source
-};
-```
-
-### Key Configuration Options
+`AccessibilityResolver.AR_CONFIG` holds the thresholds the checks read on every scan:
 
 | Option | Default | Description |
 |--------|---------|-------------|
-| `MINIMUM_INTERACTIVE_ELEMENT_SIZE_PX` | 24 | Minimum size for touch targets |
-| `CONTRAST_RATIO_AA_NORMAL_TEXT` | 4.5 | Required contrast for normal text |
-| `CONTRAST_RATIO_AA_LARGE_TEXT` | 3.0 | Required contrast for large text |
-| `MUTATION_OBSERVER_DEBOUNCE_MILLISECONDS` | 750 | Delay before re-scanning after DOM changes |
-| `MAX_CHARS_FOR_WALL_OF_TEXT_DETECTION` | 600 | Threshold for text block warnings |
+| `WCAG_22_MIN_TARGET_SIZE_PX` | 24 | Minimum target size and spacing circle diameter |
+| `WCAG_22_FOCUS_INDICATOR_MIN_THICKNESS_PX` | 2 | Minimum focus indicator thickness |
+| `WCAG_22_FOCUS_INDICATOR_MIN_CONTRAST` | 3 | Minimum focus indicator contrast |
+| `MUTATION_OBSERVER_DEBOUNCE_MILLISECONDS` | 750 | Default rescan delay |
 
 ---
 
 ## Browser Support
 
-| Browser | Supported |
-|---------|-----------|
-| Chrome 80+ | ✅ |
-| Firefox 75+ | ✅ |
-| Safari 13+ | ✅ |
-| Edge 80+ | ✅ |
-| Opera 67+ | ✅ |
-| IE 11 | ❌ |
+Any current browser with support for MutationObserver, Shadow DOM and `:focus-visible`: Chrome, Edge, Firefox and Safari.
 
-### Required Browser Features
-
-- CSS Custom Properties
-- MutationObserver
-- Web Speech API (for read aloud)
-- localStorage (for settings persistence)
+Focus styles from cross-origin stylesheets cannot be read by the page, so targets styled only by such sheets are reported without their focus indicator. The browser's built-in focus ring is not a stylesheet rule and is not counted.
 
 ---
 
 ## Contributing
 
-We welcome contributions! Here's how to get started:
-
 1. **Fork** the repository
-2. **Create** a feature branch (`git checkout -b feature/amazing-feature`)
-3. **Commit** your changes (`git commit -m 'Add amazing feature'`)
-4. **Push** to the branch (`git push origin feature/amazing-feature`)
+2. **Create** a branch (`git checkout -b feat/your-change`)
+3. **Run** `npm run check`
+4. **Commit** your changes
 5. **Open** a Pull Request
 
-### Development Guidelines
-
-- Follow existing code style and formatting
-- Add comments for complex functionality
-- Test across multiple browsers
-- Update documentation for new features
-- Reference WCAG guidelines for accessibility features
+See [CONTRIBUTING.md](CONTRIBUTING.md) for code style rules.
 
 ---
 
 ## Support
 
-### Getting Help
-
 1. Check the [latest release](https://github.com/YaronKoresh/Accessibility-Resolver/releases/latest)
 2. Search [existing issues](https://github.com/YaronKoresh/Accessibility-Resolver/issues?q=is%3Aissue)
-3. Open a [new issue](https://github.com/YaronKoresh/Accessibility-Resolver/issues/new) with:
-   - Browser and version
-   - Steps to reproduce
-   - Expected vs actual behavior
-   - Console error messages (if any)
-
-### Reporting Bugs
-
-Please include:
-- Detailed description of the issue
-- Steps to reproduce
-- Browser/OS information
-- Screenshots or screen recordings (if applicable)
+3. Open a [new issue](https://github.com/YaronKoresh/Accessibility-Resolver/issues/new) with the browser and version, steps to reproduce, expected and actual behavior, and any console errors
 
 ---
 
 ## License
 
-This project is licensed under the **MIT License** - see the [LICENSE](LICENSE) file for details.
-
----
-
-## Acknowledgments
-
-- [OpenDyslexic](https://opendyslexic.org/) font for dyslexia-friendly typography
-- [WCAG 2.1 Guidelines](https://www.w3.org/WAI/WCAG21/quickref/) for accessibility standards
-- All contributors who help improve this project
+This project is licensed under the **MIT License**. See the [LICENSE](LICENSE) file for details.
 
 ---
 
