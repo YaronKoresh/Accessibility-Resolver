@@ -1,6 +1,6 @@
 {
   "name": "accessibility-resolver",
-  "version": "1.0.1",
+  "version": "1.0.2",
   "description": "A browser library that checks pages against WCAG 2.2 rules, applies safe automatic fixes, and rescans as the page changes.",
   "type": "module",
   "main": "./dist/index.js",

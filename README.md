@@ -62,10 +62,10 @@ Accessibility Resolver is a TypeScript library, shipped as a single browser scri
 ### CDN
 
 ```html
-<script src="https://cdn.jsdelivr.net/gh/YaronKoresh/Accessibility-Resolver@v1.0.1/dist/index.js" defer></script>
+<script src="https://cdn.jsdelivr.net/gh/YaronKoresh/Accessibility-Resolver@v1.0.2/dist/index.js" defer></script>
 ```
 
-> **Note:** For production, pin a specific version or commit hash. Replace `v1.0.1` with the version you want.
+> **Note:** For production, pin a specific version or commit hash. Replace `v1.0.2` with the version you want.
 
 ### Self-Hosted
 
