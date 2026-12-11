@@ -1,0 +1,1 @@
+{"action":"synchronize","number":31,"before":"d78bd308a1649baa33823d60ec9a527d64c65dcc","after":"389c6a298e44dae372ba3797362bd9f82e82ff8f","pull_request":{"number":31,"title":"Correct Focus Appearance success criterion","user":{"login":"YaronKoresh"},"head":{"ref":"fix/focus-appearance-criterion","sha":"389c6a298e44dae372ba3797362bd9f82e82ff8f"},"merged":false}}
