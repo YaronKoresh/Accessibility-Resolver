@@ -1,16 +1,12 @@
 {
   "name": "accessibility-resolver",
   "version": "1.0.1",
-  "description": "A comprehensive, real-time browser library for automated web accessibility checks, auto-fixes, and user-controlled accessibility enhancements.",
+  "description": "A browser library that checks pages against WCAG 2.2 rules, applies safe automatic fixes, and rescans as the page changes.",
   "type": "module",
-  "main": "./dist/index.global.js",
+  "main": "./dist/index.js",
   "author": "Yaron Koresh",
-  "types": "./dist/index.d.ts",
   "exports": {
-    ".": {
-      "types": "./dist/index.d.ts",
-      "default": "./dist/index.global.js"
-    }
+    ".": "./dist/index.js"
   },
   "files": [
     "dist",

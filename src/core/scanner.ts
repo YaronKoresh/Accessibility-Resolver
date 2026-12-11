@@ -58,6 +58,29 @@ const defaultOptions: Required<ScannerOptions> = {
   mutationDebounceMs: AR_CONFIG.MUTATION_OBSERVER_DEBOUNCE_MILLISECONDS,
 };
 
+const MUTATION_OBSERVER_OPTIONS: MutationObserverInit = {
+  attributes: true,
+  childList: true,
+  subtree: true,
+  characterData: true,
+  attributeFilter: [
+    "style",
+    "class",
+    "alt",
+    "href",
+    "role",
+    "tabindex",
+    "aria-hidden",
+    "aria-label",
+    "id",
+    "for",
+    "value",
+    "src",
+    "lang",
+    "title",
+  ],
+};
+
 let issuesLog: AccessibilityIssue[] = [];
 let autoFixedCount: number = 0;
 
@@ -223,7 +246,16 @@ export class AccessibilityScanner {
         "Moderate",
         result.errorMessage || `Invalid ARIA reference: ${result.attribute}`,
         result.element,
-        `Ensure the element with id="${result.missingIds.join(", ")}" exists in the DOM.`,
+        [
+          result.missingIds.length > 0
+            ? `Ensure the element with id="${result.missingIds.join(", ")}" exists in the DOM.`
+            : "",
+          result.unreachableIds.length > 0
+            ? `Move the element with id="${result.unreachableIds.join(", ")}" into the same shadow root, because ID references do not cross shadow boundaries.`
+            : "",
+        ]
+          .filter(Boolean)
+          .join(" "),
         "Robust",
         "4.1.2",
         false,
@@ -386,13 +418,18 @@ export class AccessibilityScanner {
     }
   }
 
-  setupMutationObserver(callback?: (report: ScanReport) => void): void {
+  setupMutationObserver(
+    callback?: (report: ScanReport) => void,
+    root: Element | Document = document,
+  ): void {
     if (this.mutationObserver) {
       this.mutationObserver.disconnect();
     }
     this.clearMutationDebounce();
 
-    this.mutationObserver = new MutationObserver((): void => {
+    const target: Node = root instanceof Document ? root.documentElement : root;
+
+    const observer: MutationObserver = new MutationObserver((): void => {
       this.clearMutationDebounce();
 
       this.mutationDebounceTimeout = setTimeout(async (): Promise<void> => {
@@ -401,35 +438,23 @@ export class AccessibilityScanner {
           "%cDOM has changed. Re-running accessibility scan...",
           "color:orange;font-weight:bold;",
         );
-        const report: ScanReport = await this.scan();
+        observer.disconnect();
+        let report: ScanReport;
+        try {
+          report = await this.scan(root);
+        } finally {
+          if (this.mutationObserver === observer) {
+            observer.observe(target, MUTATION_OBSERVER_OPTIONS);
+          }
+        }
         if (callback) {
           callback(report);
         }
       }, this.options.mutationDebounceMs);
     });
 
-    this.mutationObserver.observe(document.documentElement, {
-      attributes: true,
-      childList: true,
-      subtree: true,
-      characterData: true,
-      attributeFilter: [
-        "style",
-        "class",
-        "alt",
-        "href",
-        "role",
-        "tabindex",
-        "aria-hidden",
-        "aria-label",
-        "id",
-        "for",
-        "value",
-        "src",
-        "lang",
-        "title",
-      ],
-    });
+    this.mutationObserver = observer;
+    observer.observe(target, MUTATION_OBSERVER_OPTIONS);
   }
 
   disconnectMutationObserver(): void {

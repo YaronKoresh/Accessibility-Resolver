@@ -59,3 +59,23 @@ describe("WCAG 2.2 success criteria", (): void => {
     ).toBe("true");
   });
 });
+
+describe("focus indicator contrast", (): void => {
+  it("blends a translucent outline with the background", (): void => {
+    document.body.innerHTML =
+      "<button id='faint' style='outline-width: 3px; outline-style: solid; outline-color: rgba(0, 0, 0, 0.1)'>Go</button><button id='solid' style='outline-width: 3px; outline-style: solid; outline-color: rgb(0, 0, 0)'>Go</button>";
+
+    const faint: WCAG22CheckResult = checkFocusAppearance(
+      document.getElementById("faint")!,
+    );
+    const solid: WCAG22CheckResult = checkFocusAppearance(
+      document.getElementById("solid")!,
+    );
+
+    expect(faint.passed).toBe(false);
+    expect(
+      (faint.measurements as { contrastRatio: number }).contrastRatio,
+    ).toBeLessThan(1.5);
+    expect(solid.passed).toBe(true);
+  });
+});

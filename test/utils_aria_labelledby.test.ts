@@ -50,12 +50,12 @@ describe("hasAriaLabelledby with shadow roots", (): void => {
     expect(hasAriaLabelledby(shadow.querySelector("button")!)).toBe(false);
   });
 
-  it("finds a label in the main document from inside a shadow root", (): void => {
+  it("ignores a label in the main document from inside a shadow root", (): void => {
     document.body.insertAdjacentHTML("beforeend", "<span id='m'>Main</span>");
     const shadow: ShadowRoot = makeShadow(
       "<button aria-labelledby='m'></button>",
     );
-    expect(hasAriaLabelledby(shadow.querySelector("button")!)).toBe(true);
+    expect(hasAriaLabelledby(shadow.querySelector("button")!)).toBe(false);
   });
 
   it("uses any of several ids", (): void => {

@@ -114,4 +114,78 @@ describe("scanner mutation observer", (): void => {
     scanner.disconnectMutationObserver();
     expect(reports.length).toBe(1);
   });
+
+  it("does not rescan because of its own fixes", async (): Promise<void> => {
+    document.body.innerHTML = "<button id='small'>Go</button>";
+    const scanner: AccessibilityScanner = new AccessibilityScanner({
+      autoFix: true,
+      logResults: false,
+      mutationDebounceMs: 20,
+    });
+    const reports: ScanReport[] = [];
+    vi.spyOn(console, "warn").mockImplementation((): void => {
+      void 0;
+    });
+    scanner.setupMutationObserver((report: ScanReport): void => {
+      reports.push(report);
+    });
+    document.body.appendChild(document.createElement("div"));
+    await waitFor(200);
+    scanner.disconnectMutationObserver();
+    expect(reports.length).toBe(1);
+    expect(
+      document.getElementById("small")!.getAttribute("data-ar-focus-fix"),
+    ).toBe("true");
+  });
+
+  it("keeps watching after a rescan", async (): Promise<void> => {
+    const scanner: AccessibilityScanner = new AccessibilityScanner({
+      autoFix: true,
+      logResults: false,
+      mutationDebounceMs: 20,
+    });
+    const reports: ScanReport[] = [];
+    vi.spyOn(console, "warn").mockImplementation((): void => {
+      void 0;
+    });
+    scanner.setupMutationObserver((report: ScanReport): void => {
+      reports.push(report);
+    });
+    document.body.appendChild(document.createElement("div"));
+    await waitFor(80);
+    document.body.appendChild(document.createElement("div"));
+    await waitFor(80);
+    scanner.disconnectMutationObserver();
+    expect(reports.length).toBe(2);
+  });
+
+  it("watches and rescans only the given root", async (): Promise<void> => {
+    document.body.innerHTML =
+      "<section id='area'><button>In</button></section><button>Out</button>";
+    const area: HTMLElement = document.getElementById("area")!;
+    const scanner: AccessibilityScanner = new AccessibilityScanner({
+      autoFix: false,
+      logResults: false,
+      mutationDebounceMs: 20,
+    });
+    const reports: ScanReport[] = [];
+    vi.spyOn(console, "warn").mockImplementation((): void => {
+      void 0;
+    });
+    scanner.setupMutationObserver((report: ScanReport): void => {
+      reports.push(report);
+    }, area);
+    document.body.appendChild(document.createElement("div"));
+    await waitFor(60);
+    expect(reports.length).toBe(0);
+    area.appendChild(document.createElement("div"));
+    await waitFor(60);
+    scanner.disconnectMutationObserver();
+    expect(reports.length).toBe(1);
+    expect(
+      reports[0].wcag22Results?.every(
+        (result): boolean => result.element.textContent === "In",
+      ),
+    ).toBe(true);
+  });
 });

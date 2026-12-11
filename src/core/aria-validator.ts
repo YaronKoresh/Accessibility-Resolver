@@ -35,6 +35,8 @@ export interface ARIAValidationResult {
 
   missingIds: string[];
 
+  unreachableIds: string[];
+
   foundIds: string[];
 
   crossesShadowBoundary: boolean;
@@ -62,19 +64,28 @@ const findElementById = (
 ): Element | null => {
   const root: Document | ShadowRoot = getRootNode(contextElement);
 
-  const element: HTMLElement =
+  const element: Element | null =
     root.getElementById?.(id) ||
-    (root as Document | ShadowRoot).querySelector?.(`#${CSS.escape(id)}`);
+    (root as Document | ShadowRoot).querySelector?.(`#${CSS.escape(id)}`) ||
+    null;
 
   if (element) {
     return element;
   }
 
-  if (isInShadowDOM(contextElement)) {
-    return document.getElementById(id);
-  }
+  return document.getElementById(id);
+};
 
-  return null;
+const findReachableElementById = (
+  id: string,
+  contextElement: Element,
+): Element | null => {
+  const element: Element | null = findElementById(id, contextElement);
+  if (!element) return null;
+  return isInShadowDOM(contextElement) &&
+    getRootNode(element) !== getRootNode(contextElement)
+    ? null
+    : element;
 };
 
 export const validateARIAReference = (
@@ -89,6 +100,7 @@ export const validateARIAReference = (
     element,
     referencedIds: [],
     missingIds: [],
+    unreachableIds: [],
     foundIds: [],
     crossesShadowBoundary: false,
   };
@@ -110,26 +122,38 @@ export const validateARIAReference = (
   result.referencedIds = ids;
 
   for (const id of ids) {
-    const referencedElement: Element = findElementById(id, element);
+    const referencedElement: Element | null = findElementById(id, element);
 
-    if (referencedElement) {
-      result.foundIds.push(id);
-
-      const elementRoot: Document | ShadowRoot = getRootNode(element);
-      const referencedRoot: Document | ShadowRoot =
-        getRootNode(referencedElement);
-
-      if (elementRoot !== referencedRoot) {
-        result.crossesShadowBoundary = true;
-      }
-    } else {
+    if (!referencedElement) {
       result.missingIds.push(id);
       result.isValid = false;
+      continue;
     }
+
+    if (
+      isInShadowDOM(element) &&
+      getRootNode(element) !== getRootNode(referencedElement)
+    ) {
+      result.crossesShadowBoundary = true;
+      result.unreachableIds.push(id);
+      result.isValid = false;
+      continue;
+    }
+
+    result.foundIds.push(id);
   }
 
+  const problems: string[] = [];
   if (result.missingIds.length > 0) {
-    result.errorMessage = `ARIA reference "${attribute}" points to non-existent ID(s): ${result.missingIds.join(", ")}`;
+    problems.push(`non-existent ID(s): ${result.missingIds.join(", ")}`);
+  }
+  if (result.unreachableIds.length > 0) {
+    problems.push(
+      `ID(s) outside its shadow root: ${result.unreachableIds.join(", ")}`,
+    );
+  }
+  if (problems.length > 0) {
+    result.errorMessage = `ARIA reference "${attribute}" points to ${problems.join("; ")}`;
   }
 
   return result;
@@ -227,7 +251,10 @@ export const validateAriaLabelledby = (
   const missingIds: string[] = [];
 
   for (const id of ids) {
-    const referencedElement: Element = findElementById(id, element);
+    const referencedElement: Element | null = findReachableElementById(
+      id,
+      element,
+    );
     if (referencedElement) {
       const text: string = referencedElement.textContent?.trim() || "";
       if (text) {
@@ -266,7 +293,10 @@ export const validateAriaDescribedby = (
   const missingIds: string[] = [];
 
   for (const id of ids) {
-    const referencedElement: Element = findElementById(id, element);
+    const referencedElement: Element | null = findReachableElementById(
+      id,
+      element,
+    );
     if (referencedElement) {
       const text: string = referencedElement.textContent?.trim() || "";
       if (text) {

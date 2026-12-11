@@ -2,10 +2,14 @@ import { AR_CONFIG } from "../config";
 import { querySelectorAllWithShadow } from "../core/shadow-dom";
 import {
   type AccessibilityIssue,
+  blendColors,
   getContrastRatioBetweenColors,
   getEffectiveBackgroundColorOfElement,
   parseCssColorString,
+  type RGBAColor,
 } from "../utils";
+
+import { type FocusedStyle, getFocusedStyle } from "./focus-style";
 
 export interface TargetSizeMeasurements {
   width: number;
@@ -78,15 +82,9 @@ export const checkTargetSize = (element: Element): TargetSizeCheckResult => {
   const meetsHeight: boolean = height >= minSize;
   const passesSize: boolean = meetsWidth && meetsHeight;
 
-  const spacing: number = calculateTargetSpacing(element);
+  const { spacing, clearsNeighbours } = measureTargetSpacing(element);
 
-  let hasAdequateSpacing: boolean = false;
-  if (!passesSize) {
-    const widthWithSpacing: number = width + spacing * 2;
-    const heightWithSpacing: number = height + spacing * 2;
-    hasAdequateSpacing =
-      widthWithSpacing >= minSize && heightWithSpacing >= minSize;
-  }
+  const hasAdequateSpacing: boolean = !passesSize && clearsNeighbours;
 
   const isInline: boolean = isInlineTarget(element);
 
@@ -118,9 +116,25 @@ export const checkTargetSize = (element: Element): TargetSizeCheckResult => {
 const TARGET_NEIGHBOUR_SELECTOR =
   'button, a[href], input:not([type="hidden"]), select, textarea, [role="button"], [role="link"], [role="checkbox"], [role="radio"], [tabindex]:not([tabindex="-1"])' as const;
 
-const calculateTargetSpacing = (element: Element): number => {
+interface TargetSpacing {
+  spacing: number;
+  clearsNeighbours: boolean;
+}
+
+const distanceToRect = (x: number, y: number, rect: DOMRect): number =>
+  Math.hypot(
+    Math.max(rect.left - x, 0, x - rect.right),
+    Math.max(rect.top - y, 0, y - rect.bottom),
+  );
+
+const measureTargetSpacing = (element: Element): TargetSpacing => {
+  const minSize: number = AR_CONFIG.WCAG_22_MIN_TARGET_SIZE_PX;
+  const radius: number = minSize / 2;
   const rect: DOMRect = element.getBoundingClientRect();
+  const centerX: number = rect.left + rect.width / 2;
+  const centerY: number = rect.top + rect.height / 2;
   let minSpacing: number = Infinity;
+  let clearsNeighbours: boolean = true;
 
   const root: Node = element.getRootNode?.() ?? document;
   const scope: ParentNode =
@@ -149,43 +163,124 @@ const calculateTargetSpacing = (element: Element): number => {
     );
 
     minSpacing = Math.min(minSpacing, Math.hypot(horizontalGap, verticalGap));
+
+    if (distanceToRect(centerX, centerY, siblingRect) < radius) {
+      clearsNeighbours = false;
+      continue;
+    }
+
+    const siblingIsUndersized: boolean =
+      siblingRect.width < minSize || siblingRect.height < minSize;
+    if (siblingIsUndersized) {
+      const siblingCenterX: number = siblingRect.left + siblingRect.width / 2;
+      const siblingCenterY: number = siblingRect.top + siblingRect.height / 2;
+      if (
+        Math.hypot(siblingCenterX - centerX, siblingCenterY - centerY) < minSize
+      ) {
+        clearsNeighbours = false;
+      }
+    }
   }
 
-  return minSpacing === Infinity
-    ? AR_CONFIG.WCAG_22_MIN_TARGET_SIZE_PX
-    : minSpacing;
+  return {
+    spacing: minSpacing === Infinity ? minSize : minSpacing,
+    clearsNeighbours,
+  };
+};
+
+const INLINE_DISPLAYS: ReadonlySet<string> = new Set<string>([
+  "inline",
+  "inline-block",
+]);
+
+const isInlineLevel = (element: Element): boolean =>
+  INLINE_DISPLAYS.has(window.getComputedStyle(element).display);
+
+const isSentenceText = (node: Node | null): boolean => {
+  if (!node) return false;
+  if (node.nodeType === 3) {
+    return /[\p{L}\p{N}]/u.test(node.textContent ?? "");
+  }
+  if (node.nodeType !== 1) return false;
+  const element: Element = node as Element;
+  if (!isInlineLevel(element)) return false;
+  if (
+    element.matches(TARGET_NEIGHBOUR_SELECTOR) ||
+    element.querySelector(TARGET_NEIGHBOUR_SELECTOR)
+  ) {
+    return false;
+  }
+  return /[\p{L}\p{N}]/u.test(element.textContent ?? "");
+};
+
+const isBlankText = (node: Node): boolean =>
+  node.nodeType === 3 && !(node.textContent ?? "").trim();
+
+const adjacentSentenceText = (
+  node: Node,
+  direction: "previousSibling" | "nextSibling",
+): boolean => {
+  let sibling: Node | null = node[direction];
+  while (sibling && isBlankText(sibling)) sibling = sibling[direction];
+  if (!sibling || (sibling as Element).tagName === "BR") return false;
+  return isSentenceText(sibling);
 };
 
 const isInlineTarget = (element: Element): boolean => {
-  const style: CSSStyleDeclaration = window.getComputedStyle(element);
-  const display: string = style.display;
+  if (!isInlineLevel(element)) return false;
 
-  if (display === "inline" || display === "inline-block") {
-    const parent: HTMLElement = element.parentElement;
-    if (parent) {
-      const textContent: string = parent.textContent || "";
-      const elementText: string = element.textContent || "";
-      const surroundingText: string = textContent
-        .replace(elementText, "")
-        .trim();
-
-      return surroundingText.length > 20;
+  let node: Element | null = element;
+  while (node) {
+    if (
+      adjacentSentenceText(node, "previousSibling") ||
+      adjacentSentenceText(node, "nextSibling")
+    ) {
+      return true;
     }
+    const parent: Element | null = node.parentElement;
+    if (!parent || !isInlineLevel(parent)) return false;
+    node = parent;
   }
 
   return false;
 };
 
+const cssLengthToPx = (value: string, element: Element): number => {
+  const amount: number = parseFloat(value);
+  if (!Number.isFinite(amount)) return 0;
+  const unit: string = value.trim().replace(/^[+-]?[\d.]+(?:e[+-]?\d+)?/i, "");
+  if (unit === "em") {
+    return (
+      amount * (parseFloat(window.getComputedStyle(element).fontSize) || 16)
+    );
+  }
+  if (unit === "rem") {
+    const rootElement: Element | null = element.ownerDocument?.documentElement;
+    const rootSize: number = rootElement
+      ? parseFloat(window.getComputedStyle(rootElement).fontSize)
+      : NaN;
+    return amount * (rootSize || 16);
+  }
+  if (unit === "pt") return (amount * 4) / 3;
+  return amount;
+};
+
 export const checkFocusAppearance = (
   element: Element,
 ): FocusAppearanceCheckResult => {
-  const computedStyle: CSSStyleDeclaration = window.getComputedStyle(element);
+  const focusedStyle: FocusedStyle = getFocusedStyle(element);
   const rect: DOMRect = element.getBoundingClientRect();
 
-  const outlineWidth: number = parseFloat(computedStyle.outlineWidth) || 0;
-  const outlineOffset: number = parseFloat(computedStyle.outlineOffset) || 0;
-  const outlineStyle: string = computedStyle.outlineStyle;
-  const outlineColor: string = computedStyle.outlineColor;
+  const outlineWidth: number = cssLengthToPx(
+    focusedStyle.outlineWidth,
+    element,
+  );
+  const outlineOffset: number = cssLengthToPx(
+    focusedStyle.outlineOffset,
+    element,
+  );
+  const outlineStyle: string = focusedStyle.outlineStyle;
+  const outlineColor: string = focusedStyle.outlineColor;
 
   const perimeter: number = 2 * (rect.width + rect.height);
   const minThickness = AR_CONFIG.WCAG_22_FOCUS_INDICATOR_MIN_THICKNESS_PX;
@@ -196,12 +291,15 @@ export const checkFocusAppearance = (
 
   let contrastRatio: number = 0;
   if (outlineColor && outlineColor !== "transparent") {
-    const outlineRgba = parseCssColorString(outlineColor);
-    const bgColor = getEffectiveBackgroundColorOfElement(element);
+    const bgColor: RGBAColor = getEffectiveBackgroundColorOfElement(element);
+    const outlineRgba: RGBAColor = blendColors(
+      parseCssColorString(outlineColor),
+      bgColor,
+    );
     contrastRatio = getContrastRatioBetweenColors(outlineRgba, bgColor);
   }
 
-  const boxShadow: string = computedStyle.boxShadow;
+  const boxShadow: string = focusedStyle.boxShadow;
   const hasBoxShadowIndicator: boolean = Boolean(
     boxShadow && boxShadow !== "none",
   );
