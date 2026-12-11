@@ -1,0 +1,8 @@
+allow-dependencies-licenses:
+  - pkg:githubactions/actions/checkout
+  - pkg:githubactions/actions/dependency-review-action
+  - pkg:githubactions/actions/first-interaction
+  - pkg:githubactions/actions/github-script
+  - pkg:githubactions/actions/setup-node
+  - pkg:githubactions/actions/stale
+  - pkg:githubactions/github/codeql-action
