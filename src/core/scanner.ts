@@ -271,7 +271,7 @@ export class AccessibilityScanner {
       }
       if (summary.focusAppearanceIssues > 0) {
         console.log(
-          `  - Focus Appearance (2.4.11) issues: ${summary.focusAppearanceIssues}`,
+          `  - Focus Appearance (2.4.13) issues: ${summary.focusAppearanceIssues}`,
         );
       }
     }
