@@ -1,10 +1,12 @@
 const SNAPSHOT_FILE = "/tmp/autobot_pr_snapshot.json";
-const MAX_PATCH_CHARS_PER_FILE = 700;
+const VULNERABILITY_CLASS_TEXT_PATTERN = /\b(xss|csrf|ssrf|xxe|rce|redos|sqli|(?:sql|command|code|header|template|ldap|xpath)[\s-]injection|(?:path|directory)[\s-]traversal|open[\s-]redirect|remote code execution|arbitrary code execution|prototype pollution|insecure deserialization|privilege escalation|auth(?:entication|orization)?[\s-]bypass)\b/;
+const MAX_PATCH_CHARS_PER_FILE = 200000;
 const MAX_TOP_DIRECTORIES = 8;
 const MAX_TOP_FILES = 10;
 const MIN_BEHAVIORAL_ADDITION_LINES = 80;
 const MIN_PUBLIC_CONTRACT_MOVES = 3;
 const MAINTENANCE_ONLY_CATEGORIES = new Set(["documentation", "test", "workflow", "github", "config", "dependencies", "tooling"]);
+const TOOLING_ONLY_CATEGORIES = new Set(["documentation", "test", "workflow", "github", "tooling"]);
 const PR_CANONICAL_LABEL_REPLACEMENTS = Object.freeze({
   accessibility: "navigation",
   ci: "workflow",
@@ -23,9 +25,6 @@ const PR_CANONICAL_LABEL_REPLACEMENTS = Object.freeze({
   types: "type",
   ui: "view"
 });
-const PR_ABSTRACT_TYPE_LABELS = new Set(["bug", "enhancement", "improvement", "proposal"]);
-const PR_GENERIC_MAINTENANCE_LABELS = Object.freeze(["cleanup", "config", "dependencies", "documentation", "test", "tooling"]);
-const PR_INFRASTRUCTURE_LABELS = Object.freeze(["automation", "github", "workflow"]);
 const PR_SUPPRESSED_BY_TECHNICAL_LABELS = new Set([
   "automation",
   "build",
@@ -76,7 +75,6 @@ const ACCESSIBILITY_TEXT_PATTERN = /\baria-|accessib|a11y|screen reader|keyboard
 const AUTOMATION_TEXT_PATTERN = /\b(autobot|release[-_ ]script|automation[-_ ]bot|repo automation)\b/;
 const FEATURE_FLAG_TEXT_PATTERN = /\b(feature[\s_-]?(?:flag|toggle)|kill[\s_-]?switch|rollout(?:\s+gate|\s+policy)?|cohort(?:\s+rule)?|segment(?:ation)?|bucket(?:ing)?)\b/;
 const LOCALIZATION_TEXT_PATTERN = /\bi18n\b|\bl10n\b|\blocale\b|\btranslations?\b|\bgettext\b/;
-const PACKAGE_JSON_DEPENDENCY_CONTEXT_PATTERNS = Object.freeze([/^(?:\+|-)?\s*\"(dependencies|devDependencies|peerDependencies|optionalDependencies|bundledDependencies|bundleDependencies)\"\s*:\s*\{,?$/i]);
 const PACKAGE_JSON_DEPENDENCY_METADATA_KEYS = new Set(["browser", "description", "directories", "engines", "exports", "keywords", "main", "module", "name", "overrides", "packageManager", "repository", "resolutions", "scripts", "type", "version", "volta"]);
 const PACKAGE_JSON_DEPENDENCY_VALUE_PATTERN = /^(workspace:|file:|link:|npm:|github:|git\+|https?:|~|\^|>=?|<=?|=|\*|\d)/i;
 const PYPROJECT_DEPENDENCY_CONTEXT_PATTERNS = Object.freeze([
@@ -91,6 +89,8 @@ const PYPROJECT_SECTION_ENTRY_PATTERNS = Object.freeze([
 ]);
 const RUNTIME_SUPPORT_TEXT_PATTERN = /\brequires-python\b|\bpython 3\.\d+\b|\bcuda\b|\bffmpeg\b|\bubuntu\b|\bwindows\b|\blinux\b|\bmacos\b|\bnvidia\b|\bplatform_system\b/;
 const SECURITY_SECRET_TEXT_PATTERN = /authorization:\s*bearer|\b(access token|bearer token|secret|secrets|credential|permissions?)\b/;
+const WORKFLOW_ACTION_REFERENCE_PATTERN = /^\s*-?\s*uses:\s*[a-z0-9_.-]+\/[a-z0-9_.\/-]+@\S+/m;
+const WORKFLOW_TEST_EXECUTION_PATTERN = /\b(pytest|unittest|tox|nox|jest|vitest|mocha|playwright test|coverage run)\b|node\s+--test\b|\b(npm|yarn|pnpm|bun)\s+(run\s+)?test\b|\bpoe\s+(test|coverage)\b|\b(go|cargo|dotnet|mvn|gradle)\s+test\b|^\s*-?\s*name:\s*[^\n]*\btests?\b|^\s*tests?\s*:\s*$/m;
 const LABEL_SUPPORT_PATTERNS = Object.freeze({
   auth: Object.freeze([/\b(auth|authentication|authorization|permissions?|sessions?|cookies?|jwt|oauth|rbac|csrf|authz|credentials?)\b|(?:^|[^a-z0-9])token(?:[^a-z0-9]|$)/]),
   compliance: Object.freeze([/\b(compliance|pci|soc ?2|gdpr|hipaa|iso ?27001|nist|fedramp)\b/, /\bsarbanes[-\s]+oxley\b/, /\bsox\s+(?:compliance|controls?|control matrix|attestation|audit)\b/]),
@@ -102,7 +102,8 @@ const LABEL_SUPPORT_PATTERNS = Object.freeze({
   "heap usage": Object.freeze([/\b(heap|peak memory|memory usage|memory footprint|memory pressure|buffer copy|buffer copies)\b/]),
   "import time": Object.freeze([/\bimport[-\s]+time\b.*\b(duration|latency|measure(?:d|ment)?|benchmark|startup|cold start|ms)\b/, /\b(duration|latency|measure(?:d|ment)?|benchmark|startup|cold start|ms)\b.*\bimport[-\s]+time\b/]),
   "image tag": Object.freeze([/from\s+[^\n]+:[^\s]+/, /image:\s*[^\s]+:[^\s]+/]),
-  lockfile: Object.freeze([/package-lock\.json|pnpm-lock\.yaml|yarn\.lock|poetry\.lock|uv\.lock|pdm\.lock|requirements.*\.txt/]),
+  "package lock": Object.freeze([/package-lock\.json|npm-shrinkwrap\.json/]),
+  lockfile: Object.freeze([/package-lock\.json|npm-shrinkwrap\.json|pnpm-lock\.yaml|yarn\.lock|bun\.lockb?|poetry\.lock|uv\.lock|pdm\.lock|pipfile\.lock|requirements.*\.txt/]),
   process: Object.freeze([/(subprocess\.(?:popen|run|call|check_call|check_output)\s*\(|child_process\.(?:spawn|fork|exec|execfile|execsync|spawnsync)\s*\(|\bpopen\s*\()/]),
   "query param": Object.freeze([/\bquery param\b/, /\b(searchparams?|urlsearchparams)\b/, /\?[a-z_][a-z0-9_]*=/]),
   route: Object.freeze([/\broute\b/, /\brouter\b/, /@\w*router\.(get|post|put|delete|patch|options|head)\b/, /\.route\(/]),
@@ -120,7 +121,7 @@ const LABEL_SUPPORT_PATTERNS = Object.freeze({
   ]),
   dependencies: Object.freeze([
     /\b(dependencies|devDependencies|peerDependencies|optionalDependencies|bundledDependencies|bundleDependencies)\b/,
-    /package-lock\.json|pnpm-lock\.yaml|yarn\.lock|poetry\.lock|uv\.lock|pdm\.lock|requirements.*\.txt/
+    /package-lock\.json|npm-shrinkwrap\.json|pnpm-lock\.yaml|yarn\.lock|bun\.lockb?|poetry\.lock|uv\.lock|pdm\.lock|pipfile\.lock|requirements.*\.txt/
   ]),
   security: Object.freeze([
     /(^|\/)(security|auth|policy|oauth|jwt|rbac|token)(\/|$)/,
@@ -166,18 +167,15 @@ module.exports = {
   LABEL_SUPPORT_PATTERNS,
   LOCALIZATION_TEXT_PATTERN,
   MAINTENANCE_ONLY_CATEGORIES,
+  TOOLING_ONLY_CATEGORIES,
   MAX_PATCH_CHARS_PER_FILE,
   MAX_TOP_DIRECTORIES,
   MAX_TOP_FILES,
   MIN_BEHAVIORAL_ADDITION_LINES,
   MIN_PUBLIC_CONTRACT_MOVES,
-  PACKAGE_JSON_DEPENDENCY_CONTEXT_PATTERNS,
   PACKAGE_JSON_DEPENDENCY_METADATA_KEYS,
   PACKAGE_JSON_DEPENDENCY_VALUE_PATTERN,
-  PR_ABSTRACT_TYPE_LABELS,
   PR_CANONICAL_LABEL_REPLACEMENTS,
-  PR_GENERIC_MAINTENANCE_LABELS,
-  PR_INFRASTRUCTURE_LABELS,
   PR_PIPELINE_CLUTTER_LABELS,
   PR_SUPPRESSED_BY_TECHNICAL_LABELS,
   PYPROJECT_DEPENDENCY_CONTEXT_PATTERNS,
@@ -188,5 +186,8 @@ module.exports = {
   SMALL_PR_FILE_LIMIT,
   SMALL_PR_GENERIC_LABEL_LIMIT,
   SMALL_PR_TOTAL_CHANGE_LIMIT,
-  SNAPSHOT_FILE
+  SNAPSHOT_FILE,
+  VULNERABILITY_CLASS_TEXT_PATTERN,
+  WORKFLOW_ACTION_REFERENCE_PATTERN,
+  WORKFLOW_TEST_EXECUTION_PATTERN
 };

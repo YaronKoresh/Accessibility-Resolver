@@ -15,13 +15,11 @@ const {
   matchesTechnicalExpectation
 } = require("./index.cjs");
 
-// Built lazily: module-level code cannot read AutobotLabelRegistry while its
-// static initializers are still running (TDZ), so callers pass the definitions in.
+const normalizedLabelCache = new Map();
 let labelNormalizationAliases = null;
-const normalizedLabelNameCache = new Map();
 
 function getLabelNormalizationAliases(labelDefinitions) {
-  if (labelNormalizationAliases === null) {
+  if (!labelNormalizationAliases) {
     labelNormalizationAliases = new Map(
       Object.keys(labelDefinitions).flatMap((label) => getNormalizationEntries(label, label))
     );
@@ -298,14 +296,14 @@ class AutobotLabelRegistry {
 
   static normalizeLabelName(label) {
     const normalized = String(label || "").trim().toLowerCase();
-    const cached = normalizedLabelNameCache.get(normalized);
+    const cached = normalizedLabelCache.get(normalized);
     if (cached !== undefined) {
       return cached;
     }
     const aliases = getLabelNormalizationAliases(AutobotLabelRegistry.LABEL_DEFINITIONS);
-    const result = aliases.get(normalized) || AutobotLabelRegistry.VERSION_LABEL_ALIASES[normalized] || normalized;
-    normalizedLabelNameCache.set(normalized, result);
-    return result;
+    const resolved = aliases.get(normalized) || AutobotLabelRegistry.VERSION_LABEL_ALIASES[normalized] || normalized;
+    normalizedLabelCache.set(normalized, resolved);
+    return resolved;
   }
 
   static getLabelMetadata(label) {
@@ -434,6 +432,16 @@ class AutobotLabelRegistry {
       return Number.POSITIVE_INFINITY;
     }
     return Math.max(parsedLimit, 1);
+  }
+
+  static RELEASE_KIND_LABELS = Object.freeze(["breaking-change", "enhancement", "bug", "security", "performance"]);
+
+  static pullRequestLabelsOnly(labels, options = {}) {
+    const technical = AutobotLabelRegistry.technicalLabelsOnly(labels, options);
+    const kinds = AutobotLabelRegistry.RELEASE_KIND_LABELS.filter((kind) => (labels || [])
+      .some((label) => AutobotLabelRegistry.normalizeLabelName(typeof label === "string" ? label : label?.name) === kind)
+      && !technical.includes(kind));
+    return [...kinds, ...technical];
   }
 
   static technicalLabelsOnly(labels, options = {}) {
@@ -565,6 +573,10 @@ function technicalLabelsOnly(labels, options) {
   return AutobotLabelRegistry.technicalLabelsOnly(labels, options);
 }
 
+function pullRequestLabelsOnly(labels, options) {
+  return AutobotLabelRegistry.pullRequestLabelsOnly(labels, options);
+}
+
 function getNormalizationEntries(sourceLabel, targetLabel) {
   const normalized = String(sourceLabel || "").trim().toLowerCase().replace(/\s+/g, " ");
   const hyphenVariant = normalized.replace(/[\s_]+/g, "-");
@@ -606,6 +618,7 @@ module.exports = {
   parseAutobotLabels,
   sortLabels,
   sortTechnicalLabels,
+  pullRequestLabelsOnly,
   technicalLabelsOnly,
   trimLowSignalLabels,
   uniqueValidLabels
