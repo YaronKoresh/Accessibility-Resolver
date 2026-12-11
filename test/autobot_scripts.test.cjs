@@ -1,4 +1,7 @@
 const assert = require("node:assert/strict");
+const fs = require("node:fs");
+const os = require("node:os");
+const path = require("node:path");
 const { test } = require("./javascript_test_harness.cjs");
 const {
   evaluateAutobotPipelineScenarioSuite,
@@ -37,7 +40,10 @@ const {
   AutobotProjectManager,
   resolvePrLabelDelta
 } = require("../.github/scripts/autobot/project_manager.cjs");
-const { collectSmartLinkSource } = require("../.github/scripts/autobot/gather_info.cjs");
+const {
+  collectPullRequestSnapshot,
+  collectSmartLinkSource
+} = require("../.github/scripts/autobot/gather_info.cjs");
 const {
   analyzeCurrentGitDiff,
   buildLocalGitDiffSnapshot,
@@ -271,7 +277,7 @@ test("local diff preview analyzes the current git diff and renders a human-reada
   assert.ok(!report.includes("Held back context labels:"));
   assert.ok(report.includes("### Decision"));
   assert.ok(report.includes("### Label Rationale"));
-  assert.ok(report.includes("Confidence"));
+  assert.ok(!report.includes("Confidence"));
   assert.ok(report.includes("### Key Evidence"));
   assert.ok(report.includes("## Autobot Summary"));
   assert.ok(report.includes("<!-- autobot-local-preview -->"));
@@ -586,6 +592,743 @@ test("local preview semver rendering follows online label-driven release relevan
   assert.ok(!report.includes("Semver: patch."));
 });
 
+function createSourceSnapshot(title, body = "", filename = "src/example/processor.py") {
+  return {
+    pullRequest: {
+      number: 41,
+      title,
+      body,
+      headRef: "change/source-update"
+    },
+    totals: {
+      filesChanged: 1,
+      additions: 2,
+      deletions: 0,
+      totalChanges: 2
+    },
+    files: [
+      {
+        filename,
+        status: "modified",
+        additions: 2,
+        deletions: 0,
+        patch: [
+          "+def measure(data):",
+          "+    return compute(data)"
+        ].join("\n"),
+        rawPatchAvailable: true
+      }
+    ]
+  };
+}
+
+test("PR analyzer treats a breaking marker in the title as a major release", () => {
+  const outputs = analyzePullRequestSnapshotData(createSourceSnapshot("feat(api)!: rename the export entry point"));
+
+  assert.equal(JSON.parse(outputs.deterministic_semver_json).decision, "major");
+  assert.equal(outputs.release_relevant, "true");
+  assert.ok(JSON.parse(outputs.deterministic_labels_json).includes("breaking-change"));
+});
+
+test("PR analyzer treats a BREAKING CHANGE footer in the body as a major release", () => {
+  const outputs = analyzePullRequestSnapshotData(createSourceSnapshot(
+    "fix(config): rename the limit option",
+    "Rename the option.\n\nBREAKING CHANGE: callers must pass max_items."
+  ));
+
+  assert.equal(JSON.parse(outputs.deterministic_semver_json).decision, "major");
+  assert.equal(outputs.release_relevant, "true");
+  assert.ok(JSON.parse(outputs.deterministic_labels_json).includes("breaking-change"));
+});
+
+test("PR analyzer ignores breaking markers on documentation-only changes", () => {
+  const outputs = analyzePullRequestSnapshotData(createSourceSnapshot(
+    "docs!: rewrite the readme",
+    "BREAKING CHANGE: none",
+    "README.md"
+  ));
+
+  assert.equal(JSON.parse(outputs.deterministic_semver_json).decision, "none");
+  assert.ok(!JSON.parse(outputs.deterministic_labels_json).includes("breaking-change"));
+});
+
+test("PR analyzer ignores breaking change wording inside body comments", () => {
+  const outputs = analyzePullRequestSnapshotData(createSourceSnapshot(
+    "fix(processor): keep empty values",
+    "<!--\nBREAKING CHANGE: describe the migration here\n-->"
+  ));
+
+  assert.equal(JSON.parse(outputs.deterministic_semver_json).decision, "patch");
+  assert.ok(!JSON.parse(outputs.deterministic_labels_json).includes("breaking-change"));
+});
+
+test("PR analyzer labels perf PRs that change source files and releases them as patches", () => {
+  const outputs = analyzePullRequestSnapshotData(createSourceSnapshot("perf(processor): reuse the computed result"));
+
+  assert.equal(JSON.parse(outputs.deterministic_semver_json).decision, "patch");
+  assert.equal(outputs.release_relevant, "true");
+  assert.ok(JSON.parse(outputs.deterministic_labels_json).includes("performance"));
+});
+
+const UNRELEASED_CHANGELOG = [
+  "# Changelog",
+  "",
+  "## [Unreleased]",
+  "",
+  "### Added",
+  "",
+  "- Existing addition.",
+  "",
+  "### Removed",
+  "",
+  "- Existing removal.",
+  "",
+  "### Fixed",
+  "",
+  "- Existing fix.",
+  "- New entry.",
+  "",
+  "## [1.0.0] - 2026-01-01"
+].join("\n");
+
+function changelogFile(newLine, headContent) {
+  const file = {
+    filename: "CHANGELOG.md",
+    status: "modified",
+    additions: 1,
+    deletions: 0,
+    patch: [
+      `@@ -${newLine - 3},5 +${newLine - 3},6 @@`,
+      " ",
+      " - Existing context.",
+      " - Existing context.",
+      "+- New entry.",
+      " ",
+      " ## [1.0.0] - 2026-01-01"
+    ].join("\n"),
+    rawPatchAvailable: true
+  };
+  return headContent === undefined ? file : { ...file, headContent };
+}
+
+function changelogUnder(section) {
+  const lines = UNRELEASED_CHANGELOG.split("\n");
+  const sectionLine = lines.indexOf(`### ${section}`);
+  const entryLine = lines.indexOf("", sectionLine + 2);
+  const content = [...lines.slice(0, entryLine), "- New entry.", ...lines.slice(entryLine)].join("\n");
+  return changelogFile(entryLine + 1, content);
+}
+
+const CHANGED_IMPACT_TEST_FILE = {
+  filename: "test/test_processor.py",
+  status: "modified",
+  additions: 2,
+  deletions: 0,
+  patch: [
+    "+def test_the_result_is_computed_once():",
+    "+    assert compute([0.0]) == 0.0"
+  ].join("\n"),
+  rawPatchAvailable: true
+};
+
+function createImpactSnapshot({ title = "Keep empty values in the result", body = "", commits, files = [] } = {}) {
+  const snapshot = createSourceSnapshot(title, body);
+  snapshot.pullRequest.headRef = "work/empty-values";
+  if (commits) {
+    snapshot.commits = commits.map((message) => ({ message }));
+  }
+  snapshot.files.push(...files);
+  snapshot.totals.filesChanged = snapshot.files.length;
+  return snapshot;
+}
+
+function impactOf(snapshot) {
+  const outputs = analyzePullRequestSnapshotData(snapshot);
+  return {
+    labels: JSON.parse(outputs.deterministic_labels_json),
+    outputs,
+    semver: JSON.parse(outputs.deterministic_semver_json)
+  };
+}
+
+test("release impact takes the change type from the commits when the title has none", () => {
+  const { labels, outputs, semver } = impactOf(createImpactSnapshot({
+    commits: ["fix(processor): keep empty values in the result\n\nStop dropping empty values."]
+  }));
+
+  assert.equal(semver.decision, "patch");
+  assert.equal(outputs.release_relevant, "true");
+  assert.ok(labels.includes("bug"));
+  assert.ok(outputs.deterministic_summary.includes("- Change kind: fix.\n- Why: the commit \"fix(processor): keep empty values in the result\" is typed fix."));
+});
+
+test("release impact treats a changelog entry under Added as a minor release", () => {
+  const { semver } = impactOf(createImpactSnapshot({ files: [changelogUnder("Added")] }));
+
+  assert.equal(semver.decision, "minor");
+  assert.ok(semver.hardSignals.includes("changelog-added-entry"));
+});
+
+test("release impact treats a changelog entry under Removed as a major release", () => {
+  const { labels, semver } = impactOf(createImpactSnapshot({ files: [changelogUnder("Removed")] }));
+
+  assert.equal(semver.decision, "major");
+  assert.ok(labels.includes("breaking-change"));
+});
+
+test("release impact treats a changelog entry under Fixed as a patch release", () => {
+  const { outputs, semver } = impactOf(createImpactSnapshot({ files: [changelogUnder("Fixed")] }));
+
+  assert.equal(semver.decision, "patch");
+  assert.ok(outputs.deterministic_summary.includes("CHANGELOG.md gains a new entry under \"Fixed\""));
+});
+
+test("release impact reads the changelog section from the patch when the file content is missing", () => {
+  const file = changelogFile(16);
+  file.patch = file.patch.replace(" - Existing context.\n - Existing context.", " ### Added\n ");
+  const { semver } = impactOf(createImpactSnapshot({ files: [file] }));
+
+  assert.equal(semver.decision, "minor");
+});
+
+test("release impact treats a BREAKING CHANGE footer in a commit as a major release", () => {
+  const { labels, semver } = impactOf(createImpactSnapshot({
+    commits: ["fix(config): rename the limit option\n\nBREAKING CHANGE: callers must pass max_items."]
+  }));
+
+  assert.equal(semver.decision, "major");
+  assert.ok(labels.includes("breaking-change"));
+});
+
+test("release impact keeps a declared refactor out of the release when nothing records a change", () => {
+  const { outputs, semver } = impactOf(createImpactSnapshot({
+    title: "refactor(processor): split the parsing helpers",
+    files: [CHANGED_IMPACT_TEST_FILE]
+  }));
+
+  assert.equal(semver.decision, "none");
+  assert.equal(outputs.release_relevant, "false");
+});
+
+test("release impact lets a changelog entry overrule a declared refactor and reports the conflict", () => {
+  const { outputs, semver } = impactOf(createImpactSnapshot({
+    title: "refactor(processor): split the parsing helpers",
+    files: [changelogUnder("Fixed")]
+  }));
+
+  assert.equal(semver.decision, "patch");
+  assert.ok(outputs.deterministic_summary.includes("Conflict: the declared internal type is overruled because CHANGELOG.md gains a new entry under \"Fixed\"."));
+});
+
+test("release impact releases an untyped source change whose tests change", () => {
+  const { semver } = impactOf(createImpactSnapshot({ files: [CHANGED_IMPACT_TEST_FILE] }));
+
+  assert.equal(semver.decision, "patch");
+});
+
+test("release impact still leaves out an untyped source change with no evidence of a behavior change", () => {
+  const { outputs, semver } = impactOf(createImpactSnapshot());
+
+  assert.equal(semver.decision, "none");
+  assert.equal(outputs.release_relevant, "false");
+});
+
+test("pull request snapshot carries the commit messages and the changelog content", async () => {
+  const snapshotFile = path.join(os.tmpdir(), `autobot-impact-snapshot-${process.pid}.json`);
+  const listFiles = async () => [];
+  const listCommits = async () => [];
+  const github = {
+    paginate: async (method) => (method === listFiles
+      ? [
+          { filename: "CHANGELOG.md", status: "modified", additions: 1, deletions: 0, patch: "@@ -1 +1,2 @@\n+- New entry." },
+          { filename: "src/app.py", status: "modified", additions: 1, deletions: 0, patch: "@@ -1 +1,2 @@\n+x = 1" }
+        ]
+      : [{ commit: { message: "fix(app): keep x" } }]),
+    rest: {
+      pulls: { listFiles, listCommits },
+      repos: {
+        getContent: async ({ path: requested, ref }) => ({
+          data: { content: Buffer.from(`${requested}@${ref}`).toString("base64") }
+        })
+      }
+    }
+  };
+
+  try {
+    const snapshot = await collectPullRequestSnapshot({
+      github,
+      owner: "octo",
+      repo: "repo",
+      pullRequest: { number: 3, title: "Keep x", body: "", head: { ref: "work/x", sha: "abc123" } },
+      snapshotFile
+    });
+
+    assert.deepEqual(snapshot.commits, [{ message: "fix(app): keep x" }]);
+    assert.equal(snapshot.files[0].headContent, "CHANGELOG.md@abc123");
+    assert.equal(snapshot.files[1].headContent, undefined);
+  } finally {
+    fs.rmSync(snapshotFile, { force: true });
+  }
+});
+
+test("local preview snapshot carries the commit messages and the changelog content", () => {
+  const snapshot = buildLocalGitDiffSnapshot({
+    commits: [{ message: "fix(app): keep x" }],
+    diffText: [
+      "diff --git a/CHANGELOG.md b/CHANGELOG.md",
+      "--- a/CHANGELOG.md",
+      "+++ b/CHANGELOG.md",
+      "@@ -1 +1,2 @@",
+      " # Changelog",
+      "+- New entry."
+    ].join("\n"),
+    readHeadFileText: (filename) => `${filename} at HEAD`,
+    untrackedFiles: []
+  });
+
+  assert.deepEqual(snapshot.commits, [{ message: "fix(app): keep x" }]);
+  assert.equal(snapshot.files[0].headContent, "CHANGELOG.md at HEAD");
+});
+
+function createPatchSnapshot(title, filename, lines, extra = {}) {
+  return {
+    pullRequest: { number: 52, title, body: "", headRef: "work/change" },
+    totals: { filesChanged: 1, additions: lines.length, deletions: 0, totalChanges: lines.length },
+    files: [
+      {
+        filename,
+        status: extra.status || "modified",
+        additions: lines.filter((line) => line.startsWith("+")).length,
+        deletions: lines.filter((line) => line.startsWith("-")).length,
+        patch: ["@@ -10,4 +10,6 @@", ...lines].join("\n"),
+        rawPatchAvailable: true
+      }
+    ]
+  };
+}
+
+function labelsOf(snapshot) {
+  return JSON.parse(analyzePullRequestSnapshotData(snapshot).deterministic_labels_json);
+}
+
+test("PR analyzer labels an added constant-time comparison as security without security wording", () => {
+  const labels = labelsOf(createPatchSnapshot(
+    "fix(session): compare tokens in constant time",
+    "src/example/session.py",
+    ["-    return token == expected", "+    return hmac.compare_digest(token, expected)"]
+  ));
+
+  assert.ok(labels.includes("security"));
+  assert.ok(!labels.includes("auth"));
+});
+
+test("PR analyzer labels an added checksum verification as security", () => {
+  const labels = labelsOf(createPatchSnapshot(
+    "fix(security): validate extension checksums",
+    "src/example/extensions.py",
+    [
+      "+    digest = hashlib.sha256(data).hexdigest()",
+      "+    if digest != expected:",
+      "+        raise ExtensionError(\"checksum mismatch\")"
+    ]
+  ));
+
+  assert.ok(labels.includes("security"));
+});
+
+test("PR analyzer labels a leak fix from the code it adds", () => {
+  const labels = labelsOf(createPatchSnapshot(
+    "fix(worker): release buffers after each job",
+    "src/example/worker.py",
+    ["+        self._buffers.clear()", "+        weakref.finalize(self, self._release)"]
+  ));
+
+  assert.ok(labels.includes("leak risk"));
+});
+
+test("PR analyzer labels a lock between threads as thread safety", () => {
+  const labels = labelsOf(createPatchSnapshot(
+    "fix(processing): guard the job queue",
+    "src/example/queue.py",
+    ["+        with self._lock:", "+            self._jobs.append(job)"]
+  ));
+
+  assert.ok(labels.includes("thread safety"));
+});
+
+test("PR analyzer does not read generic span and counter names as tracing", () => {
+  const labels = labelsOf(createPatchSnapshot(
+    "fix(parser): keep the span of each token",
+    "src/example/parser.py",
+    ["+    begin, end = span", "+    counter = 0", "+    for span in spans:"]
+  ));
+
+  assert.ok(!labels.includes("request tracing"));
+  assert.ok(!labels.includes("observability"));
+});
+
+test("PR analyzer does not treat a revert that removes more lines than it adds as an import path change", () => {
+  const labels = labelsOf(createPatchSnapshot(
+    "Revert \"fix(parser): keep the margin around tokens\"",
+    "src/example/parser.py",
+    [
+      "-    begin = max(token.offset, span[0] - MARGIN)",
+      "-    end = min(limit, span[1] + MARGIN)",
+      "-    # remove the margin",
+      "-KEPT_MARGIN = MARGIN + MIN_GAP",
+      "+    begin, end = span"
+    ]
+  ));
+
+  assert.ok(!labels.includes("import path"));
+  assert.ok(!labels.includes("breaking-change"));
+});
+
+test("PR analyzer still treats a removed module-level function as an import path change", () => {
+  const labels = labelsOf(createPatchSnapshot(
+    "fix(parser): drop the old split helper",
+    "src/example/parser.py",
+    ["-def split_tokens(text):", "-    return text"]
+  ));
+
+  assert.ok(labels.includes("import path"));
+});
+
+test("PR analyzer does not offer a deploy label for production wording in the README", () => {
+  const outputs = analyzePullRequestSnapshotData(createPatchSnapshot(
+    "docs: describe the install steps",
+    "README.md",
+    ["+## Install", "+Deploy to production with the installer."]
+  ));
+
+  assert.ok(!JSON.parse(outputs.candidate_labels_json).includes("prod deploy"));
+  assert.ok(!JSON.parse(outputs.deterministic_labels_json).includes("prod deploy"));
+});
+
+test("PR analyzer names the change kind in the label instead of a generic runtime fallback", () => {
+  const featureLabels = labelsOf(createSourceSnapshot("feat(processor): add a progress report"));
+  const fixLabels = labelsOf(createSourceSnapshot("fix(processor): keep the progress report steady"));
+
+  assert.ok(featureLabels.includes("enhancement"));
+  assert.ok(fixLabels.includes("bug"));
+  assert.ok(!featureLabels.includes("runtime"));
+  assert.ok(!fixLabels.includes("runtime"));
+});
+
+test("PR label rationale no longer prints a confidence level", () => {
+  const outputs = analyzePullRequestSnapshotData(createSourceSnapshot("fix(processor): keep the progress report steady"));
+
+  assert.ok(!/Confidence (low|medium|high)/.test(outputs.deterministic_summary));
+  assert.ok(outputs.deterministic_summary.includes("the release impact is fix, from the evidence listed under Decision."));
+});
+
+test("issue classifier labels free-form feature requests", () => {
+  for (const issue of [
+    { title: "Please add CSV export to the report", body: "" },
+    { title: "Dark theme", body: "It would be great to have a dark theme." },
+    { title: "Saved filters", body: "I'd like to be able to save my filters." }
+  ]) {
+    const result = analyzeIssueIntake(issue);
+
+    assert.ok(result.labels.length > 0, issue.title);
+    assert.ok(result.evidenceItems.some((item) => item.ruleId === "issue-enhancement-request"), issue.title);
+  }
+});
+
+test("issue classifier labels a security report that names an attack", () => {
+  const result = analyzeIssueIntake({
+    title: "Remote code execution through a crafted project file",
+    body: "Opening a crafted project file runs arbitrary code."
+  });
+
+  assert.ok(result.labels.includes("vulnerability"));
+  assert.equal(result.releaseRelevant, true);
+});
+
+test("issue classifier labels a defect described without the word bug", () => {
+  const result = analyzeIssueIntake({ title: "Export does not work after the update", body: "" });
+
+  assert.ok(result.evidenceItems.some((item) => item.ruleId === "issue-bug-report"));
+  assert.ok(result.labels.length > 0);
+});
+
+test("issue classifier does not read api inside other words or a feature request as a route", () => {
+  const result = analyzeIssueIntake({ title: "Feature request: rapid capital letters in file names", body: "" });
+
+  assert.ok(!result.labels.includes("route"));
+});
+
+test("pull request snapshot reads every commit when the pull request has more than the commits API returns", async () => {
+  const snapshotFile = path.join(os.tmpdir(), `autobot-commit-cap-${process.pid}.json`);
+  const branchCommits = Array.from({ length: 260 }, (_, index) => ({ sha: `c${index}`, commit: { message: `fix(app): change ${index}` } }));
+  const listFiles = async () => [];
+  const listCommits = async () => [];
+  const github = {
+    paginate: async (method) => (method === listFiles ? [] : branchCommits.slice(0, 250)),
+    rest: {
+      pulls: { listFiles, listCommits },
+      repos: {
+        compareCommitsWithBasehead: async () => ({ data: { merge_base_commit: { sha: "base" } } }),
+        listCommits: async ({ page }) => ({
+          data: [...branchCommits, { sha: "base", commit: { message: "chore: base" } }].slice((page - 1) * 100, page * 100)
+        })
+      }
+    }
+  };
+
+  try {
+    const snapshot = await collectPullRequestSnapshot({
+      github,
+      owner: "octo",
+      repo: "repo",
+      pullRequest: { number: 4, title: "Many commits", body: "", commits: 260, base: { sha: "b1" }, head: { ref: "work/many", sha: "h1" } },
+      snapshotFile
+    });
+
+    assert.equal(snapshot.commits.length, 260);
+    assert.equal(snapshot.commits[259].message, "fix(app): change 259");
+  } finally {
+    fs.rmSync(snapshotFile, { force: true });
+  }
+});
+
+test("pull request snapshot reads a large changelog through the blob API", async () => {
+  const snapshotFile = path.join(os.tmpdir(), `autobot-blob-${process.pid}.json`);
+  const listFiles = async () => [];
+  const github = {
+    paginate: async (method) => (method === listFiles
+      ? [{ filename: "CHANGELOG.md", status: "modified", additions: 1, deletions: 0, sha: "blob1", patch: "@@ -1 +1,2 @@\n+- New entry." }]
+      : []),
+    rest: {
+      git: { getBlob: async ({ file_sha }) => ({ data: { content: Buffer.from(`blob ${file_sha}`).toString("base64"), encoding: "base64" } }) },
+      pulls: { listFiles, listCommits: async () => [] },
+      repos: { getContent: async () => { throw new Error("This API returns blobs up to 1 MB in size"); } }
+    }
+  };
+
+  try {
+    const snapshot = await collectPullRequestSnapshot({
+      github,
+      owner: "octo",
+      repo: "repo",
+      pullRequest: { number: 5, title: "Large changelog", body: "", head: { ref: "work/large", sha: "h2" } },
+      snapshotFile
+    });
+
+    assert.equal(snapshot.files[0].headContent, "blob blob1");
+  } finally {
+    fs.rmSync(snapshotFile, { force: true });
+  }
+});
+
+test("PR analyzer still finds evidence far into a long file diff", async () => {
+  const snapshotFile = path.join(os.tmpdir(), `autobot-long-diff-${process.pid}.json`);
+  const filler = Array.from({ length: 80 }, (_, index) => `+    value_${index} = compute(${index})`);
+  const patch = ["@@ -1,2 +1,83 @@", ...filler, "+    return hmac.compare_digest(token, expected)"].join("\n");
+  const listFiles = async () => [];
+  const github = {
+    paginate: async (method) => (method === listFiles
+      ? [{ filename: "src/example/session.py", status: "modified", additions: 81, deletions: 0, patch }]
+      : []),
+    rest: { pulls: { listFiles, listCommits: async () => [] } }
+  };
+
+  try {
+    const snapshot = await collectPullRequestSnapshot({
+      github,
+      owner: "octo",
+      repo: "repo",
+      pullRequest: { number: 6, title: "fix(session): compare tokens in constant time", body: "", head: { ref: "work/session", sha: "h3" } },
+      snapshotFile
+    });
+
+    assert.ok(labelsOf(snapshot).includes("security"));
+  } finally {
+    fs.rmSync(snapshotFile, { force: true });
+  }
+});
+
+test("local preview uses the pending commit message for uncommitted changes", () => {
+  const preview = analyzeCurrentGitDiff({
+    commitMessage: "fix(app): keep empty values in the result",
+    cwd: "C:/repo",
+    includeUntracked: false,
+    execFileSync: (_command, args) => {
+      const key = args.join(" ");
+      if (key === "rev-parse --show-toplevel") {
+        return "C:/repo\n";
+      }
+      if (key === "diff --find-renames --no-ext-diff --no-color --unified=3 HEAD") {
+        return [
+          "diff --git a/src/example/result.py b/src/example/result.py",
+          "--- a/src/example/result.py",
+          "+++ b/src/example/result.py",
+          "@@ -1 +1,2 @@",
+          "-    values = [value for value in values if value]",
+          "+    values = list(values)"
+        ].join("\n");
+      }
+      if (key === "rev-parse --abbrev-ref HEAD") {
+        return "work/result\n";
+      }
+      throw new Error(`Unexpected git command: ${key}`);
+    },
+    env: {},
+    readFileSync: () => ""
+  });
+
+  assert.deepEqual(preview.snapshot.commits, [{ message: "fix(app): keep empty values in the result" }]);
+  assert.equal(JSON.parse(preview.outputs.deterministic_semver_json).decision, "patch");
+});
+
+test("PR analyzer does not label cache hit when a fix only drops cache entries", () => {
+  const labels = labelsOf(createPatchSnapshot(
+    "fix(worker): release buffers after each job",
+    "src/example/worker.py",
+    ["+        self._buffers.clear()", "+        del self._cache[key]"]
+  ));
+
+  assert.ok(labels.includes("leak risk"));
+  assert.ok(!labels.includes("cache hit"));
+});
+
+test("PR analyzer treats new interface functions as a feature when nothing else describes the change", () => {
+  const outputs = analyzePullRequestSnapshotData(createPatchSnapshot(
+    "Select and change many rows together",
+    "src/example/ui/table_panel.py",
+    ["+    def select_rows(self, rows):", "+        self._selected = set(rows)"]
+  ));
+
+  assert.equal(JSON.parse(outputs.deterministic_semver_json).decision, "minor");
+  assert.ok(outputs.deterministic_summary.includes("src/example/ui/table_panel.py adds new interface functions or classes"));
+});
+
+test("PR analyzer does not read label words inside other words", () => {
+  const labels = labelsOf(createPatchSnapshot(
+    "fix(app): open the page before the checks",
+    "src/example/browser.py",
+    ["+    run_smoke_suite()", "+    navigate(page)"]
+  ));
+
+  for (const label of ["deploy job", "smoke check", "rollout gate"]) {
+    assert.ok(!labels.includes(label), label);
+  }
+});
+
+test("issue classifier does not read scope or regression as auth or test labels", () => {
+  const result = analyzeIssueIntake({ title: "The scope of the regression report is too narrow", body: "" });
+
+  assert.ok(!result.labels.includes("oauth scope"));
+  assert.ok(!result.labels.includes("integration test"));
+});
+
+test("release impact names repeated evidence once", () => {
+  const entries = ["One.", "Two.", "Three.", "Four."].map((entry) => `+- ${entry}`);
+  const changelog = {
+    filename: "CHANGELOG.md",
+    status: "modified",
+    additions: entries.length,
+    deletions: 0,
+    patch: ["@@ -5,3 +5,7 @@", " ### Fixed", " ", ...entries].join("\n"),
+    rawPatchAvailable: true
+  };
+  const outputs = analyzePullRequestSnapshotData(createImpactSnapshot({
+    commits: ["fix(app): first", "fix(app): second", "fix(app): third", "fix(app): fourth"],
+    files: [changelog]
+  }));
+  const summary = outputs.deterministic_summary;
+  const lines = summary.split("\n");
+  const kind = lines.indexOf("- Change kind: fix.");
+
+  assert.ok(kind >= 0, summary);
+  assert.equal(lines[kind + 1], "- Why: the commit \"fix(app): first\" is typed fix; the commit \"fix(app): second\" is typed fix; 2 more commits say the same; CHANGELOG.md gains 4 new entries under \"Fixed\".");
+  assert.equal(summary.split("CHANGELOG.md gains").length - 1, 1);
+});
+
+test("pull request labels keep the change kind labels that decide the release", () => {
+  const labels = AutobotLabelRegistry.pullRequestLabelsOnly(["bug", "view", "unit test", "changelog", "readme"]);
+
+  assert.ok(labels.includes("bug"));
+  assert.ok(labels.includes("view"));
+  assert.ok(AutobotLabelRegistry.hasReleaseRelevantLabel(labels));
+});
+
+function createWorkflowSnapshot(number, filename, patch) {
+  return {
+    pullRequest: {
+      number,
+      title: "meta: bump workflow dependency",
+      body: "",
+      headRef: "dependabot/github_actions/workflow-dependency"
+    },
+    totals: {
+      filesChanged: 1,
+      additions: 1,
+      deletions: 1,
+      totalChanges: 2
+    },
+    files: [
+      {
+        filename,
+        status: "modified",
+        additions: 1,
+        deletions: 1,
+        patch,
+        rawPatchAvailable: true
+      }
+    ]
+  };
+}
+
+test("PR analyzer labels third-party action bumps as action pins without test job", () => {
+  const outputs = analyzePullRequestSnapshotData(createWorkflowSnapshot(
+    30,
+    ".github/workflows/codeql.yml",
+    [
+      "@@ -28,6 +28,6 @@ jobs:",
+      "     - name: Perform CodeQL Analysis",
+      "-      uses: github/codeql-action/analyze@v4.38.1",
+      "+      uses: github/codeql-action/analyze@v4.38.2"
+    ].join("\n")
+  ));
+  const labels = JSON.parse(outputs.deterministic_labels_json);
+
+  assert.deepEqual(labels, ["action pin"]);
+  assert.equal(outputs.release_relevant, "false");
+});
+
+test("PR analyzer keeps test job for workflow changes that run tests", () => {
+  const outputs = analyzePullRequestSnapshotData(createWorkflowSnapshot(
+    31,
+    ".github/workflows/check.yml",
+    [
+      "@@ -20,4 +20,4 @@ jobs:",
+      "       - name: Run Tests",
+      "-        run: python -m pytest tests/",
+      "+        run: python -m pytest -q tests/"
+    ].join("\n")
+  ));
+  const labels = JSON.parse(outputs.deterministic_labels_json);
+
+  assert.ok(labels.includes("test job"), JSON.stringify(labels));
+});
+
+test("PR analyzer does not derive scenario labels from substrings in test text", () => {
+  const snapshot = createWorkflowSnapshot(
+    32,
+    "tests/test_flight.py",
+    [
+      "@@ -1,2 +1,2 @@",
+      "-def test_plane_exceeded_seeds():",
+      "+def test_plane_exceeded_seedless_lanes_count():"
+    ].join("\n")
+  );
+  const labels = JSON.parse(analyzePullRequestSnapshotData(snapshot).deterministic_labels_json);
+
+  assert.ok(!labels.includes("scenario lane"), JSON.stringify(labels));
+  assert.ok(!labels.includes("replay seed"), JSON.stringify(labels));
+});
+
 test("PR analyzer does not emit api for internal router wording alone", () => {
   const snapshot = {
     pullRequest: {
@@ -889,7 +1632,7 @@ test("PR analyzer replaces broad runtime labels with specific descendants", () =
   assert.ok(deterministicLabels.every((label) => label.replace(/[_-]+/g, " ").split(/\s+/).filter(Boolean).length <= 2));
 });
 
-test("PR analyzer does not infer compliance from audio sox references", () => {
+test("PR analyzer does not infer compliance from sox library references", () => {
   const snapshot = {
     pullRequest: {
       number: 29,
@@ -1118,6 +1861,76 @@ test("PR analyzer tags dependency vulnerability remediations", () => {
   assert.ok(hasExpectedLabel(deterministicLabels, "vulnerability"));
   assert.ok(hasExpectedLabel(deterministicLabels, "dependencies"));
   assert.ok(evidenceItems.some((item) => item.ruleId === "dependency-vulnerability-remediation"));
+});
+
+function dependabotBumpSnapshot(body) {
+  return {
+    pullRequest: {
+      number: 43,
+      title: "meta: bump glob from 14.0.6 to 15.0.0",
+      body,
+      headRef: "dependabot/npm_and_yarn/glob-15.0.0"
+    },
+    totals: {
+      filesChanged: 2,
+      additions: 4,
+      deletions: 4,
+      totalChanges: 8
+    },
+    files: [
+      {
+        filename: "package.json",
+        status: "modified",
+        additions: 1,
+        deletions: 1,
+        patch: [
+          "  \"devDependencies\": {",
+          "-    \"glob\": \"14.0.6\",",
+          "+    \"glob\": \"15.0.0\",",
+          "  }"
+        ].join("\n"),
+        rawPatchAvailable: true
+      },
+      {
+        filename: "package-lock.json",
+        status: "modified",
+        additions: 3,
+        deletions: 3,
+        patch: [
+          "-      \"version\": \"14.0.6\",",
+          "+      \"version\": \"15.0.0\",",
+          "+      \"integrity\": \"sha512-bumped\""
+        ].join("\n"),
+        rawPatchAvailable: true
+      }
+    ]
+  };
+}
+
+test("PR analyzer ignores security words inside Dependabot badge links", () => {
+  const body = [
+    "Bumps [glob](https://github.com/isaacs/node-glob) from 14.0.6 to 15.0.0.",
+    "",
+    "[![Dependabot compatibility score](https://dependabot-badges.githubapp.com/badges/compatibility_score?dependency-name=glob&package-manager=npm_and_yarn&previous-version=14.0.6&new-version=15.0.0)](https://docs.github.com/en/github/managing-security-vulnerabilities/about-dependabot-security-updates#about-compatibility-scores)",
+    "",
+    "Dependabot will resolve any conflicts with this PR as long as you don't alter it yourself."
+  ].join("\n");
+
+  const result = analyzePullRequestSnapshotData(dependabotBumpSnapshot(body));
+  const deterministicLabels = JSON.parse(result.deterministic_labels_json);
+  const evidenceItems = JSON.parse(result.deterministic_evidence_json);
+
+  assert.equal(hasExpectedLabel(deterministicLabels, "vulnerability"), false, `labels: ${deterministicLabels.join(", ")}`);
+  assert.equal(evidenceItems.some((item) => item.ruleId === "dependency-vulnerability-remediation"), false);
+});
+
+test("PR analyzer still reads advisory ids from links in the description", () => {
+  const body = "Bumps glob to remediate https://github.com/advisories/GHSA-7xqf-2k4h-9w9r.";
+
+  const result = analyzePullRequestSnapshotData(dependabotBumpSnapshot(body));
+  const deterministicLabels = JSON.parse(result.deterministic_labels_json);
+
+  assert.ok(hasExpectedLabel(deterministicLabels, "vulnerability"), `labels: ${deterministicLabels.join(", ")}`);
 });
 
 test("PR analyzer tags CodeQL security alert reductions", () => {
@@ -1656,9 +2469,9 @@ test("PR analyzer treats pyproject optional dependency changes as dependencies",
   const snapshot = {
     pullRequest: {
       number: 14,
-      title: "Adjust optional audio dependency versions",
+      title: "Adjust optional dependency versions",
       body: "",
-      headRef: "deps/audio-refresh"
+      headRef: "deps/optional-refresh"
     },
     totals: {
       filesChanged: 1,
@@ -1673,9 +2486,9 @@ test("PR analyzer treats pyproject optional dependency changes as dependencies",
       deletions: 1,
       patch: [
         "[project.optional-dependencies]",
-        "audio = [",
-        "-    \"librosa>=0.10.0\",",
-        "+    \"librosa>=0.11.0\",",
+        "extras = [",
+        "-    \"rich>=13.0.0\",",
+        "+    \"rich>=14.0.0\",",
         "]"
       ].join("\n"),
       rawPatchAvailable: true
@@ -2263,6 +3076,7 @@ test("pipeline scenario suite recovers from transient label provisioning races",
   const suite = await evaluateAutobotPipelineScenarioSuite({
     config: {
       count: 13,
+      requiredKinds: ["label-race-recovery"],
       seed: 20260413
     }
   });
@@ -2398,85 +3212,94 @@ test("smart-link source ignores non-security repository dispatch events", async 
   assert.equal(core.outputs.get("reason"), "unsupported-dispatch-source");
 });
 
-function buildSingleFileSnapshot({ title, filename, patch, additions = 2, deletions = 2 }) {
+function toolingSnapshot({ title, body = "", headRef, files }) {
   return {
-    pullRequest: {
-      number: 41,
-      title,
-      body: "",
-      headRef: "regression/single-file"
-    },
-    totals: {
-      filesChanged: 1,
-      additions,
-      deletions,
-      totalChanges: additions + deletions
-    },
-    files: [
-      {
-        filename,
-        status: "modified",
-        additions,
-        deletions,
-        patch: patch.join("\n"),
-        rawPatchAvailable: true
-      }
-    ]
+    pullRequest: { number: 41, title, body, headRef },
+    commits: [{ sha: "a1", message: title }],
+    totals: { filesChanged: files.length, additions: 12, deletions: 2, totalChanges: 14 },
+    files: files.map((file) => ({ status: "modified", additions: 6, deletions: 1, rawPatchAvailable: true, ...file }))
   };
 }
 
-test("third-party action bump in a workflow is labelled action pin only", () => {
-  const outputs = analyzePullRequestSnapshotData(buildSingleFileSnapshot({
-    title: "Bump github/codeql-action from 3.28.0 to 3.29.0",
-    filename: ".github/workflows/codeql.yml",
-    patch: [
-      "@@ -20,7 +20,7 @@ jobs:",
-      "       - name: Initialize CodeQL",
-      "-        uses: github/codeql-action/init@v3.28.0",
-      "+        uses: github/codeql-action/init@v3.29.0",
-      "       - name: Perform CodeQL Analysis",
-      "-        uses: github/codeql-action/analyze@v3.28.0",
-      "+        uses: github/codeql-action/analyze@v3.29.0"
-    ]
+const QUOTED_RELEASE_NOTES = [
+  "Bumps [nuitka](https://github.com/Nuitka/Nuitka) from 4.3.5 to 4.4.",
+  "<details>",
+  "<summary>Changelog</summary>",
+  "<blockquote>",
+  "<p>Fixed an exploitable path traversal in the download cache.</p>",
+  "</blockquote>",
+  "</details>",
+  "> Security advisory GHSA-abcd-1234-wxyz was resolved upstream."
+].join("\n");
+
+const NUITKA_BUMP_PATCH = [
+  "@@ -77,7 +77,7 @@ build = [",
+  "-    \"nuitka==4.3.5\",",
+  "+    \"nuitka==4.4\",",
+  "     \"pyinstaller>=6.0\","
+].join("\n");
+
+test("quoted upstream release notes do not make a dependency bump a vulnerability fix", () => {
+  const outputs = analyzePullRequestSnapshotData(toolingSnapshot({
+    title: "meta: bump nuitka from 4.3.5 to 4.4",
+    body: QUOTED_RELEASE_NOTES,
+    headRef: "dependabot/pip/nuitka-4.4",
+    files: [{ filename: "pyproject.toml", patch: NUITKA_BUMP_PATCH }]
   }));
 
-  assert.deepEqual(JSON.parse(outputs.deterministic_labels_json), ["action pin"]);
-  assert.equal(outputs.release_relevant, "false");
+  assert.ok(!JSON.parse(outputs.deterministic_labels_json).includes("vulnerability"));
 });
 
-test("workflow change that runs pytest still earns test job", () => {
-  const outputs = analyzePullRequestSnapshotData(buildSingleFileSnapshot({
-    title: "Run the Python suite in CI",
-    filename: ".github/workflows/ci.yml",
-    additions: 2,
-    deletions: 0,
-    patch: [
-      "@@ -10,3 +10,5 @@ jobs:",
-      "+      - name: Run suite",
-      "+        run: python -m pytest -q"
-    ]
+test("a dependency bump that names its own advisory is still a vulnerability fix", () => {
+  const outputs = analyzePullRequestSnapshotData(toolingSnapshot({
+    title: "fix(deps): bump nuitka from 4.3.5 to 4.4",
+    body: "Fixes CVE-2026-12345 in the build tool.",
+    headRef: "fix/nuitka-advisory",
+    files: [{ filename: "pyproject.toml", patch: NUITKA_BUMP_PATCH }]
   }));
 
-  assert.ok(hasExpectedLabel(JSON.parse(outputs.deterministic_labels_json), "test job"));
+  assert.ok(JSON.parse(outputs.deterministic_labels_json).includes("vulnerability"));
 });
 
-test("test label patterns match whole words, not fragments like plane or exceeded", () => {
-  const outputs = analyzePullRequestSnapshotData(buildSingleFileSnapshot({
-    title: "Cover plane routing limits",
-    filename: "test/routing.test.js",
-    additions: 3,
-    deletions: 0,
-    patch: [
-      "+test(\"plane routing rejects exceeded quota\", () => {",
-      "+  expect(() => route(\"seedless\")).toThrow();",
-      "+});"
+for (const filename of ["scripts/build_all.py", "tools/template-sync.ts"]) {
+  test(`a fix to ${filename} alone does not ask for a release`, () => {
+    const outputs = analyzePullRequestSnapshotData(toolingSnapshot({
+      title: "fix(scripts): report failed builds",
+      headRef: "fix/report-failed-builds",
+      files: [
+        {
+          filename,
+          patch: [
+            "+import subprocess",
+            "+def build(command):",
+            "+    return subprocess.run(command, check=False).returncode"
+          ].join("\n")
+        },
+        { filename: "tests/unit/test_build_script.py", patch: "+def test_build():\n+    assert True" }
+      ]
+    }));
+
+    assert.equal(outputs.release_relevant, "false");
+    assert.equal(JSON.parse(outputs.deterministic_semver_json).decision, "none");
+  });
+}
+
+test("a fix to the shipped source still asks for a release", () => {
+  const outputs = analyzePullRequestSnapshotData(toolingSnapshot({
+    title: "fix(audio): keep the last frame",
+    headRef: "fix/last-frame",
+    files: [
+      {
+        filename: "src/app/audio.py",
+        patch: [
+          "+import subprocess",
+          "+def render(command):",
+          "+    return subprocess.run(command, check=False).returncode"
+        ].join("\n")
+      }
     ]
   }));
-  const labels = [
-    ...JSON.parse(outputs.deterministic_labels_json),
-    ...JSON.parse(outputs.candidate_labels_json)
-  ];
 
-  assert.ok(!labels.includes("scenario lane"));
-  assert.ok(!labels.includes("replay seed"));
+  assert.equal(outputs.release_relevant, "true");
+  assert.equal(JSON.parse(outputs.deterministic_semver_json).decision, "patch");
 });

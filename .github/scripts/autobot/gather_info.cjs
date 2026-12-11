@@ -3,6 +3,11 @@ const {
   SNAPSHOT_FILE
 } = require("./constants.cjs");
 const { readJson, writeJson } = require("./utils.cjs");
+const { CHANGELOG_PATH_PATTERN } = require("./release_impact.cjs");
+const {
+  checkDependencyAdvisories,
+  dependencyFileKind
+} = require("./dependency_advisories.cjs");
 const {
   DEFAULT_THRESHOLD,
   MAX_TOTAL_CANDIDATES,
@@ -59,11 +64,140 @@ function normalizePatch(patch) {
   if (text.length <= MAX_PATCH_CHARS_PER_FILE) {
     return text;
   }
-  return text.substring(0, MAX_PATCH_CHARS_PER_FILE) + "\n[...patch truncated for prompt budget...]";
+  return text.substring(0, MAX_PATCH_CHARS_PER_FILE) + "\n[...patch truncated at the analysis limit...]";
+}
+
+function toCommitMessage(commit) {
+  return { message: String(commit?.commit?.message || "") };
+}
+
+async function collectBranchCommits({ github, owner, repo, pullRequest, expectedCount }) {
+  const headSha = pullRequest.head?.sha;
+  const baseSha = pullRequest.base?.sha;
+  if (!headSha || !baseSha || !github.rest.repos?.compareCommitsWithBasehead || !github.rest.repos?.listCommits) {
+    return [];
+  }
+  try {
+    const comparison = await github.rest.repos.compareCommitsWithBasehead({ owner, repo, basehead: `${baseSha}...${headSha}` });
+    const mergeBaseSha = comparison?.data?.merge_base_commit?.sha;
+    if (!mergeBaseSha) {
+      return [];
+    }
+    const commits = [];
+    for (let page = 1; commits.length < expectedCount; page += 1) {
+      const response = await github.rest.repos.listCommits({ owner, repo, sha: headSha, per_page: 100, page });
+      const batch = response?.data || [];
+      for (const commit of batch) {
+        if (commit?.sha === mergeBaseSha) {
+          return commits;
+        }
+        commits.push(toCommitMessage(commit));
+      }
+      if (batch.length < 100) {
+        break;
+      }
+    }
+    return commits;
+  } catch (error) {
+    return [];
+  }
+}
+
+async function collectPullRequestCommits({ github, owner, repo, pullRequest }) {
+  if (!github.rest.pulls.listCommits) {
+    return [];
+  }
+  let commits = [];
+  try {
+    commits = (await github.paginate(github.rest.pulls.listCommits, { owner, repo, pull_number: pullRequest.number, per_page: 100 }) || []).map(toCommitMessage);
+  } catch (error) {
+    commits = [];
+  }
+  const expectedCount = Number(pullRequest.commits || 0);
+  if (expectedCount > commits.length) {
+    const branchCommits = await collectBranchCommits({ github, owner, repo, pullRequest, expectedCount });
+    if (branchCommits.length > commits.length) {
+      return branchCommits;
+    }
+  }
+  return commits;
+}
+
+function decodeGitContent(data) {
+  if (typeof data?.content !== "string") {
+    return undefined;
+  }
+  return Buffer.from(data.content, data.encoding === "utf-8" ? "utf8" : "base64").toString("utf8");
+}
+
+async function readHeadFileContent({ github, owner, repo, pullRequest, file }) {
+  if (file.sha && github.rest.git?.getBlob) {
+    const content = await github.rest.git.getBlob({ owner, repo, file_sha: file.sha })
+      .then((response) => decodeGitContent(response?.data), () => undefined);
+    if (content !== undefined) {
+      return content;
+    }
+  }
+  const ref = pullRequest.head?.sha;
+  if (!ref || !github.rest.repos?.getContent) {
+    return undefined;
+  }
+  try {
+    return decodeGitContent((await github.rest.repos.getContent({ owner, repo, path: file.filename, ref }))?.data);
+  } catch (error) {
+    return undefined;
+  }
+}
+
+async function readBaseFileContent({ github, owner, repo, pullRequest, file }) {
+  const ref = pullRequest.base?.sha;
+  const path = file.previous_filename || file.filename;
+  if (!ref || !github.rest.repos?.getContent) {
+    return undefined;
+  }
+  try {
+    return decodeGitContent((await github.rest.repos.getContent({ owner, repo, path, ref }))?.data);
+  } catch (error) {
+    return undefined;
+  }
+}
+
+async function collectDependencyAdvisories({ github, owner, repo, pullRequest, files }) {
+  const dependencyFiles = files.filter((file) => dependencyFileKind(file.filename));
+  if (dependencyFiles.length === 0) {
+    return { status: "none", packagesChecked: 0, truncated: false, remediated: [], introduced: [] };
+  }
+  try {
+    const withContents = [];
+    for (const file of dependencyFiles) {
+      withContents.push({
+        filename: file.filename,
+        baseContent: file.status === "added" ? "" : await readBaseFileContent({ github, owner, repo, pullRequest, file }),
+        headContent: file.status === "removed" ? "" : await readHeadFileContent({ github, owner, repo, pullRequest, file })
+      });
+    }
+    if (withContents.some((file) => file.baseContent === undefined || file.headContent === undefined)) {
+      return { status: "unavailable", error: "dependency file contents could not be read" };
+    }
+    return await checkDependencyAdvisories({ github, files: withContents });
+  } catch (error) {
+    return { status: "unavailable", error: String(error?.message || error).slice(0, 200) };
+  }
 }
 
 async function collectPullRequestSnapshot({ github, owner, repo, pullRequest, snapshotFile }) {
   const files = await github.paginate(github.rest.pulls.listFiles, { owner, repo, pull_number: pullRequest.number, per_page: 100 });
+  const commits = await collectPullRequestCommits({ github, owner, repo, pullRequest });
+  const headContents = new Map();
+  for (const file of files) {
+    if (file.status !== "removed" && CHANGELOG_PATH_PATTERN.test(String(file.filename || "").toLowerCase())) {
+      const content = await readHeadFileContent({ github, owner, repo, pullRequest, file });
+      if (content !== undefined) {
+        headContents.set(file.filename, content);
+      }
+    }
+  }
+  const dependencyAdvisories = await collectDependencyAdvisories({ github, owner, repo, pullRequest, files });
   const totalAdditions = files.reduce((sum, file) => sum + file.additions, 0);
   const totalDeletions = files.reduce((sum, file) => sum + file.deletions, 0);
   const snapshot = {
@@ -73,6 +207,8 @@ async function collectPullRequestSnapshot({ github, owner, repo, pullRequest, sn
       body: String(pullRequest.body || ""),
       headRef: String(pullRequest.head?.ref || "")
     },
+    commits,
+    dependencyAdvisories,
     totals: {
       filesChanged: files.length,
       additions: totalAdditions,
@@ -85,7 +221,8 @@ async function collectPullRequestSnapshot({ github, owner, repo, pullRequest, sn
       additions: file.additions,
       deletions: file.deletions,
       patch: normalizePatch(file.patch),
-      rawPatchAvailable: Boolean(file.patch)
+      rawPatchAvailable: Boolean(file.patch),
+      ...(headContents.has(file.filename) ? { headContent: headContents.get(file.filename) } : {})
     }))
   };
   writeJson(resolveSnapshotFile({ snapshotFile }), snapshot);

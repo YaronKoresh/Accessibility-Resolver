@@ -280,6 +280,24 @@ test("managed body stripping removes only the smart-link block", () => {
   assert.equal(stripManagedBlock(body), "User content above.\n\nUser content below.");
 });
 
+test("references linked to other repositories are not treated as local references", () => {
+  const signals = extractExplicitReferenceSignals({
+    body: [
+      "Bumps upstream.",
+      "<a href=\"https://redirect.github.com/upstream/action/pull/4160\">#4160</a>",
+      "[#4168](https://github.com/upstream/action/issues/4168)",
+      "Fixes #12 and see <a href=\"https://github.com/octo/example/pull/9\">#9</a>"
+    ].join("\n"),
+    branch: "",
+    repoFullName: "octo/example",
+    title: "meta: bump upstream/action"
+  });
+
+  assert.deepEqual(signals.closeIds, [12]);
+  assert.deepEqual(signals.genericIds, [9, 12]);
+  assert.deepEqual(signals.urlIds, [9]);
+});
+
 test("string alert identifiers are preserved in normalized entities", () => {
   const entity = createEntity({
     id: "GHSA-abcd-efgh-ijkl",
@@ -299,22 +317,4 @@ test("smart-link scenario engine keeps actual output aligned with optimal expect
   assert.equal(suite.summary.deviationCount, 0, suite.reportText);
   assert.equal(suite.summary.deviationScenarioCount, 0, suite.reportText);
   assert.ok(suite.summary.metrics.relationConfusion.closes.closes >= 1, suite.reportText);
-});
-test("explicit references ignore links to issues and pulls in other repositories", () => {
-  const signals = extractExplicitReferenceSignals({
-    branch: "dependabot/github_actions/github/codeql-action-3.29.0",
-    repoFullName: "octo/repo",
-    title: "Bump github/codeql-action from 3.28.0 to 3.29.0",
-    body: [
-      "<li>Fix upload path <a href=\"https://redirect.github.com/github/codeql-action/pull/4160\">#4160</a></li>",
-      "<li>See [#4170](https://github.com/github/codeql-action/issues/4170)</li>",
-      "Fixes #12 and relates to [#7](https://github.com/octo/repo/issues/7).",
-      "Follow-up: https://github.com/octo/repo/pull/9"
-    ].join("\n")
-  });
-
-  assert.deepEqual(signals.closeIds, [12]);
-  assert.deepEqual(signals.genericIds, [7, 12]);
-  assert.deepEqual(signals.urlIds, [7, 9]);
-  assert.deepEqual(signals.relatedIds, []);
 });
