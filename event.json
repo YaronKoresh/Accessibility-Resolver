@@ -1,0 +1,1 @@
+{"action":"closed","number":35,"pull_request":{"number":35,"title":"meta: bump ts-morph from 24.0.0 to 28.0.0","user":{"login":"dependabot[bot]"},"head":{"ref":"dependabot/npm_and_yarn/ts-morph-28.0.0","sha":"70486070c8e02f6ef07ce52e1ee09c339d362b1c"},"merged":false}}
