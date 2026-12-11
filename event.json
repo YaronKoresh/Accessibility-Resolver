@@ -1,0 +1,1 @@
+{"action":"opened","number":32,"pull_request":{"number":32,"title":"meta: bump actions/setup-node from 6 to 7","user":{"login":"dependabot[bot]"},"head":{"ref":"dependabot/github_actions/actions/setup-node-7","sha":"ac9b7860914dcccf8af7167a31ca370748bdd1f2"},"merged":false}}
