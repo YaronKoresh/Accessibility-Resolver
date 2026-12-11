@@ -1,0 +1,1 @@
+{"action":"closed","number":38,"pull_request":{"number":38,"title":"Fix dependabot-auto.yml syntax issue","user":{"login":"YaronKoresh"},"head":{"ref":"ci/fix-dependabot-auto-workflow","sha":"2346c2e480f4d02eee63bad015095f159dca1e5b"},"merged":true}}
