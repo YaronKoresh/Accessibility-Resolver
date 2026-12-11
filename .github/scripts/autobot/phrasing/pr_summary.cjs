@@ -6,7 +6,7 @@ const { escapeRegExp, formatBulletLines, humanizeIdentifier } = require("../util
 function isAutobotClassificationInfrastructure(normalizedPath) {
   return /^\.github\/scripts\/(?:(?:autobot|smart_link)[^/]*|(?:autobot|smart_link)\/.+)\.(cjs|mjs|js|ts)$/.test(normalizedPath)
     || /^\.github\/workflows\/(autobot|smart-link)\.ya?ml$/.test(normalizedPath)
-    || /^(test|tests)\/(?:(test_)?autobot[^/]*|smart_link[^/]*|test_smart_link[^/]*|deterministic_scenario_[a-z_]+|javascript_test_harness)(\.test)?\.(cjs|mjs|js|ts|py)$/.test(normalizedPath);
+    || /^(test|tests)\/(?:(test_)?autobot[^/]*|smart_link[^/]*|test_smart_link[^/]*|deterministic_scenario_engine|javascript_test_harness)(\.test)?\.(cjs|mjs|js|ts|py)$/.test(normalizedPath);
 }
 
 function isTestPath(normalizedPath) {
@@ -131,14 +131,28 @@ function collectSupportFilesForLabel(label, filesWithContext) {
   return supportFiles.map((file) => file.filename);
 }
 
-function deriveLabelConfidence(scoreEntry, directEvidence, supportFiles) {
-  if (scoreEntry?.primary || scoreEntry?.emitted) {
-    return "high";
+function collectChangedTestFilesForLabel(label, filesWithContext) {
+  if (!AutobotLabelRegistry.matchesExpectedLabel(label, "test")) {
+    return [];
   }
-  if (scoreEntry?.retained || directEvidence.length > 0 || supportFiles.length > 1) {
-    return "medium";
-  }
-  return supportFiles.length > 0 ? "medium" : "low";
+  return (filesWithContext || [])
+    .map((file) => String(file.filename || ""))
+    .filter((filename) => isTestPath(filename.toLowerCase()));
+}
+
+function hasLabelSupport(scoreEntry, directEvidence, supportFiles) {
+  return Boolean(scoreEntry?.primary || scoreEntry?.emitted || scoreEntry?.retained)
+    || directEvidence.length > 0
+    || supportFiles.length > 0;
+}
+
+function isWeaklySupportedLabel(label, context) {
+  const supportFiles = collectSupportFilesForLabel(label, context.filesWithContext);
+  return !hasLabelSupport(
+    context.labelScores[label],
+    collectDirectEvidenceForLabel(label, context.evidenceItems),
+    supportFiles.length > 0 ? supportFiles : collectChangedTestFilesForLabel(label, context.filesWithContext)
+  );
 }
 
 const GENERIC_LABEL_MIN_DESCENDANTS = 20;
@@ -166,22 +180,6 @@ function isGenericTechnicalLabel(label) {
     return false;
   }
   return getTechnicalDescendantCount(label) >= GENERIC_LABEL_MIN_DESCENDANTS;
-}
-
-function buildLabelConfidenceMap(labelRationaleLines) {
-  const confidenceByLabel = {};
-  for (const line of labelRationaleLines || []) {
-    const match = String(line || "").match(/^([^:]+):[\s\S]*?Confidence\s+(high|medium|low)\./i);
-    if (!match) {
-      continue;
-    }
-    const label = String(match[1] || "").trim();
-    if (!label) {
-      continue;
-    }
-    confidenceByLabel[label] = String(match[2] || "").toLowerCase();
-  }
-  return confidenceByLabel;
 }
 
 function buildLabelRationaleLineMap(labelRationaleLines) {
@@ -232,7 +230,7 @@ function buildLabelRationale(label, context) {
   const scoreEntry = context.labelScores[label];
   const directEvidence = collectDirectEvidenceForLabel(label, context.evidenceItems);
   const supportFiles = collectSupportFilesForLabel(label, context.filesWithContext);
-  const confidence = deriveLabelConfidence(scoreEntry, directEvidence, supportFiles);
+  const changedTestFiles = supportFiles.length > 0 ? [] : collectChangedTestFilesForLabel(label, context.filesWithContext);
   const reasonParts = [];
   const directEvidenceFiles = [...new Set(directEvidence.flatMap((item) => item.sampleFiles || []))].slice(0, 3);
   if (scoreEntry?.primary || scoreEntry?.emitted || scoreEntry?.retained) {
@@ -251,12 +249,18 @@ function buildLabelRationale(label, context) {
     }
   } else if (supportFiles.length > 0) {
     reasonParts.push(`label-specific pattern matches in ${supportFiles.join(", ")}`);
+  } else if (changedTestFiles.length > 0) {
+    reasonParts.push(`changed test files: ${changedTestFiles.slice(0, 3).join(", ")}`);
   }
   if (context.hardSignals.length > 0 && AutobotLabelRegistry.isReleaseRelevantLabel(label)) {
     const hardSignalDetail = describeHardSignalContext(context.hardSignals, context.evidenceItems);
     if (hardSignalDetail) {
       reasonParts.push(`correlated with hard release signals: ${hardSignalDetail}`);
     }
+  }
+  const fallbackReason = context.fallbackReasons?.[label];
+  if (fallbackReason) {
+    reasonParts.push(fallbackReason);
   }
   if (reasonParts.length === 0) {
     const nearestEvidence = (context.evidenceItems || [])
@@ -283,7 +287,8 @@ function buildLabelRationale(label, context) {
       reasonParts.push("insufficient direct evidence for this label in non-infrastructure files");
     }
   }
-  return `${label}: ${metadata.description || "Technical label."} Confidence ${confidence}. ${reasonParts.join("; ")}.`;
+  const description = String(metadata.description || "Technical label.").replace(/\.?\s*$/, ".");
+  return `${label}: ${description} ${reasonParts.join("; ")}.`;
 }
 
 function buildLabelRationaleLines(labels, context) {
@@ -291,7 +296,7 @@ function buildLabelRationaleLines(labels, context) {
 }
 
 function buildPrDeterministicSummary(context) {
-  const confidenceByLabel = buildLabelConfidenceMap(context.labelRationaleLines);
+  const weaklySupportedLabels = new Set(context.weaklySupportedLabels || []);
   const rationaleByLabel = buildLabelRationaleLineMap(context.labelRationaleLines);
   const allDeterministicLabels = Array.isArray(context.deterministicLabels) ? context.deterministicLabels : [];
 
@@ -299,7 +304,7 @@ function buildPrDeterministicSummary(context) {
     if (isGenericTechnicalLabel(label)) {
       return false;
     }
-    return confidenceByLabel[label] !== "low";
+    return !weaklySupportedLabels.has(label);
   });
   if (summaryLabels.length === 0) {
     summaryLabels = allDeterministicLabels.filter((label) => !isGenericTechnicalLabel(label));
@@ -328,6 +333,7 @@ function buildPrDeterministicSummary(context) {
       ].filter(Boolean);
   const decisionBullets = [
     `Semver: ${context.releaseRelevant ? context.scoring.semver.decision : "n/a"}.`,
+    ...(context.releaseRelevant ? context.releaseImpactLines || [] : []),
     `Final emitted technical labels: ${allDeterministicLabels.join(", ") || "(none)"}.`,
     context.scoring.semver.hardSignals.length > 0
       ? `Hard release signals: ${context.scoring.semver.hardSignals.join(", ")}.`
@@ -401,5 +407,6 @@ module.exports = {
   collectDirectEvidenceForLabel,
   collectSupportFilesForLabel,
   describeEvidenceItem,
-  formatBulletLines
+  formatBulletLines,
+  isWeaklySupportedLabel
 };

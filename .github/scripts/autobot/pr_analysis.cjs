@@ -17,7 +17,8 @@ const {
   collectDirectEvidenceForLabel,
   collectSupportFilesForLabel,
   describeEvidenceItem,
-  formatBulletLines
+  formatBulletLines,
+  isWeaklySupportedLabel
 } = require("./phrasing/pr_summary.cjs");
 const {
   collectPullRequestSnapshot: collectPullRequestSnapshotFromGatherInfo,
@@ -25,30 +26,40 @@ const {
   resolveSnapshotFile: resolveSnapshotFileFromGatherInfo
 } = require("./gather_info.cjs");
 const { AutobotLabelRegistry, sortLabels } = require("./labels/registry.cjs");
-const { PR_SUPPRESSED_BY_TECHNICAL_LABELS, LABEL_SUPPORT_PATTERNS } = require("./constants.cjs");
+const { describeReleaseImpact, resolveReleaseImpact } = require("./release_impact.cjs");
+const { VULNERABILITY_CLASS_TEXT_PATTERN } = require("./constants.cjs");
+const {
+  dependencyFileKind,
+  describeDependencyAdvisories
+} = require("./dependency_advisories.cjs");
+const { hasAffirmedVulnerabilityTerm } = require("./vulnerability_terms.cjs");
+const {
+  ACCESSIBILITY_TEXT_PATTERN,
+  AUTOMATION_TEXT_PATTERN,
+  FEATURE_FLAG_TEXT_PATTERN,
+  LABEL_SUPPORT_PATTERNS,
+  LOCALIZATION_TEXT_PATTERN,
+  MAINTENANCE_ONLY_CATEGORIES,
+  TOOLING_ONLY_CATEGORIES,
+  MAX_TOP_DIRECTORIES,
+  MAX_TOP_FILES,
+  MIN_BEHAVIORAL_ADDITION_LINES,
+  MIN_PUBLIC_CONTRACT_MOVES,
+  PACKAGE_JSON_DEPENDENCY_METADATA_KEYS,
+  PACKAGE_JSON_DEPENDENCY_VALUE_PATTERN,
+  PR_PIPELINE_CLUTTER_LABELS,
+  PR_SUPPRESSED_BY_TECHNICAL_LABELS,
+  PYPROJECT_DEPENDENCY_CONTEXT_PATTERNS,
+  PYPROJECT_DIRECT_REQUIREMENT_PATTERN,
+  PYPROJECT_SECTION_ENTRY_PATTERNS,
+  RUNTIME_SUPPORT_TEXT_PATTERN,
+  SECURITY_SECRET_TEXT_PATTERN,
+  SNAPSHOT_FILE,
+  WORKFLOW_ACTION_REFERENCE_PATTERN,
+  WORKFLOW_TEST_EXECUTION_PATTERN
+} = require("./constants.cjs");
 
-const SNAPSHOT_FILE = "/tmp/autobot_pr_snapshot.json";
-const MAX_TOP_DIRECTORIES = 8;
-const MAX_TOP_FILES = 10;
-const MIN_BEHAVIORAL_ADDITION_LINES = 80;
-const MIN_PUBLIC_CONTRACT_MOVES = 3;
-const MAINTENANCE_ONLY_CATEGORIES = new Set(["documentation", "test", "workflow", "github", "config", "dependencies", "tooling"]);
-const PR_ABSTRACT_TYPE_LABELS = new Set(["bug", "enhancement", "improvement", "proposal"]);
-const PR_GENERIC_MAINTENANCE_LABELS = Object.freeze(["cleanup", "config", "dependencies", "documentation", "test", "tooling"]);
-const PR_INFRASTRUCTURE_LABELS = Object.freeze(["automation", "github", "workflow"]);
-const PR_PIPELINE_CLUTTER_LABELS = new Set([
-  "action pin",
-  "artifact upload",
-  "branch filter",
-  "build job",
-  "cache restore",
-  "github actions",
-  "os matrix",
-  "python matrix"
-]);
-const ACCESSIBILITY_TEXT_PATTERN = /\baria-|accessib|a11y|screen reader|keyboard nav/;
-const AUTOMATION_TEXT_PATTERN = /\b(autobot|release[-_ ]script|automation[-_ ]bot|repo automation)\b/;
-const FEATURE_FLAG_TEXT_PATTERN = /\b(feature[\s_-]?(?:flag|toggle)|kill[\s_-]?switch|rollout(?:\s+gate|\s+policy)?|cohort(?:\s+rule)?|segment(?:ation)?|bucket(?:ing)?)\b/;
+const BEHAVIOR_CHANGE_FALLBACK_LABEL = "runtime";
 const FEATURE_FLAG_PATH_PATTERN = /(^|\/)(feature[-_]?flag|feature[-_]?toggle|rollout|gate|segment|cohort|bucket|kill[-_ ]switch)(\/|$)/;
 
 function isFeatureFlagSurfacePath(normalizedPath) {
@@ -60,27 +71,22 @@ function hasFeatureFlagEvidence(normalizedPath, text) {
     && FEATURE_FLAG_TEXT_PATTERN.test(text);
 }
 
-const LOCALIZATION_TEXT_PATTERN = /\bi18n\b|\bl10n\b|\blocale\b|\btranslations?\b|\bgettext\b/;
-const PACKAGE_JSON_DEPENDENCY_CONTEXT_PATTERNS = Object.freeze([/^"(dependencies|devDependencies|peerDependencies|optionalDependencies|bundledDependencies|bundleDependencies)"\s*:\s*\{,?$/i]);
+const DESTRUCTIVE_SQL_STATEMENT_PATTERN = /\bdrop\s+(?:table|column|index|constraint|view|schema)\b|\btruncate\s+(?:table\s+)?[a-z_"`]|\balter\s+table\b[^;\n]*\b(?:drop|rename)\s+column\b/;
+const PIPFILE_SECTION_CONTEXTS = Object.freeze({
+  "dev-packages": "dev",
+  packages: "runtime",
+  pipenv: "ignored",
+  requires: "runtime",
+  scripts: "ignored",
+  source: "ignored"
+});
+const PACKAGE_JSON_ENGINE_KEYS = new Set(["bun", "deno", "node", "npm", "pnpm", "vscode", "yarn"]);
 const PACKAGE_JSON_DEPENDENCY_KEYS = Object.freeze(["dependencies", "devDependencies", "peerDependencies", "optionalDependencies", "bundledDependencies", "bundleDependencies", "overrides", "resolutions"]);
-const PYPROJECT_DEPENDENCY_CONTEXT_PATTERNS = Object.freeze([
-  /^\[(project\.optional-dependencies|dependency-groups|tool\.poetry\.dependencies|tool\.poetry\.group\.[^\]]+\.dependencies|tool\.pdm(?:\.[^\]]+)?\.(?:dependencies|dev-dependencies)|build-system)\]$/i,
-  /^(dependencies|optional-dependencies|requires)\s*=\s*[\[{]/i
-]);
-const PYPROJECT_DIRECT_REQUIREMENT_PATTERN = /^"[a-z0-9][a-z0-9._-]*(?:\[[^"\]]+\])?(?:\s*(?:[<>=!~]{1,2}|===|@).+)"[,]?$/i;
-const PYPROJECT_SECTION_ENTRY_PATTERNS = Object.freeze([
-  /^"[a-z0-9][a-z0-9._-]*(?:\[[^"\]]+\])?(?:\s*(?:[<>=!~]{1,2}|===|@).*)?"[,]?$/i,
-  /^[a-z0-9._-]+\s*=\s*"(?:\^|~|>=?|<=?|==|!=|===|\*|file:|path:|git\+|https?:|ssh:).+"[,]?$/i,
-  /^[a-z0-9._-]+\s*=\s*\[/i
-]);
-const RUNTIME_SUPPORT_TEXT_PATTERN = /\brequires-python\b|\bpython 3\.\d+\b|\bcuda\b|\bffmpeg\b|\bubuntu\b|\bwindows\b|\blinux\b|\bmacos\b|\bnvidia\b|\bplatform_system\b/;
-const SECURITY_SECRET_TEXT_PATTERN = /authorization:\s*bearer|\b(access token|bearer token|secret|secrets|credential|permissions?)\b/;
 const GENERAL_LABEL_REPLACEMENT_COUNTS = Object.freeze({
   moderatelySpecific: 5,
   verySpecific: 15
 });
 const GENERAL_LABEL_MIN_DESCENDANTS = GENERAL_LABEL_REPLACEMENT_COUNTS.moderatelySpecific + GENERAL_LABEL_REPLACEMENT_COUNTS.verySpecific;
-const LOW_CONFIDENCE_LABEL = "low";
 const MAX_LABEL_WORDS = 2;
 const LOW_SPECIFICITY_TECHNICAL_LABELS = new Set([
   "filesystem",
@@ -100,14 +106,30 @@ const ATOMIC_WRITE_TEXT_PATTERN = /\b(atomic(?:\s+write)?|os\.replace|fsync|writ
 const SYMLINK_SAFETY_TEXT_PATTERN = /\b(symlink|readlink|lstat|realpath)\b/;
 const SUBPROCESS_IO_TEXT_PATTERN = /(subprocess\.(?:popen|run|call|check_call|check_output)\s*\(|child_process\.(?:spawn|fork|exec|execfile|execsync|spawnsync)\s*\(|\bpopen\s*\()/;
 const WORKER_POOL_TEXT_PATTERN = /\b(worker pool|thread ?pool|process ?pool|executor)\b/;
+const THREAD_SAFETY_CONSTRUCT_PATTERN = /\b(threading\.(?:r?lock|condition|semaphore|boundedsemaphore|event)|asyncio\.(?:lock|semaphore|condition)|qmutex(?:locker)?|qreadwritelock|mutex|atomic\w*|with self\.\w*lock\b|\w*lock\.acquire|\w*lock\.release|run_coroutine_threadsafe|call_soon_threadsafe|queue\.queue)/;
+const CACHE_USE_CONSTRUCT_PATTERN = /\b(cache (?:hits?|miss(?:es)?|keys?|lookups?|invalidation)|lru_cache|functools\.cache|cached_property|memoiz\w*|ttl)\b|@cache\b|\bcache\w*\.(?:get|set|put|lookup|setdefault)\(|\bcache\w*\[[^\]]+\]\s*=(?!=)/;
+const LEAK_FIX_CONSTRUCT_PATTERN = /\b(weakref\.\w+|weakvaluedictionary|weakkeydictionary|weakset|tracemalloc|gc\.collect|deletelater)\b|\.clear\(\)|^\s*del\s+\S/;
 const RETRY_BUDGET_TEXT_PATTERN = /\b(retry budget|retry(?:ing)?|backoff|max[_\s-]?attempts?)\b/;
 const DAEMON_MODE_TEXT_PATTERN = /\b(daemon(?:ize|ized)?|detached process|daemon mode)\b/;
-const OBSERVABILITY_TEXT_PATTERN = /\b(observability|telemetry|prometheus|opentelemetry|otel|metrics?|histogram|counter|gauge|tracing?|trace id|span(?: id)?|monitoring|datadog|newrelic)\b/;
+const OBSERVABILITY_TEXT_PATTERN = /\b(observability|telemetry|prometheus|opentelemetry|otel|statsd|histogram|(?:metrics?|prometheus)[_ ](?:registry|exporter|client|endpoint)|(?:counter|gauge|histogram)\(|tracing|tracer|trace[_ ]id|span[_ ]id|start_span|monitoring|datadog|newrelic)\b/;
 const OBSERVABILITY_PATH_PATTERN = /(^|\/)(observability|telemetry|monitoring|metrics?|prometheus|tracing)(\/|$)/;
 const VISUAL_STYLE_TEXT_PATTERN = /\b(class(name)?=|style=|styles?\.|theme|color|font|spacing|margin|padding|border(?:-radius)?|box-shadow|background|tailwind|var\(--|display\s*:\s*(flex|grid))\b/;
 const VISUAL_LOGIC_GUARD_PATTERN = /\b(fetch|axios|router|route|endpoint|sql|query|mutation|auth|token|database|subprocess|spawn|fork|exec\(|if\s*\(|while\s*\(|for\s*\()\b/;
 const DEPENDENCY_VERSION_MUTATION_PATTERN = /\b(?:workspace:|file:|link:|npm:|github:|git\+|https?:|~|\^|>=?|<=?|==|!=|===|[0-9]+\.[0-9]+(?:\.[0-9]+)?)\b/i;
 const DEPENDENCY_REMEDIATION_ACTION_PATTERN = /\b(upgrad(?:e|ed|ing)|bump(?:ed|ing)?|remediat(?:e|ed|ing|ion)|patch(?:ed|ing)?|fix(?:ed|ing)?)\b/;
+const DEV_DEPENDENCY_GROUP_NAMES = new Set(["bench", "benchmark", "ci", "dev", "develop", "development", "doc", "docs", "format", "lint", "linting", "style", "test", "testing", "tests", "types", "typing"]);
+const DEV_DEPENDENCY_TITLE_PATTERN = /^\s*(?:[a-z][a-z0-9-]*\(deps-dev\)|deps-dev)!?:/;
+const DEV_REQUIREMENTS_PATH_PATTERN = /^requirements(?:[-_.]|\/)(?:bench|benchmark|ci|dev|devel|develop|development|doc|docs|lint|linting|test|testing|tests|typing)\b[^/]*\.txt$/;
+const BUG_TITLE_TEXT_PATTERN = /\b(bugs?|bugfix(?:es)?|fix(?:es|ed|ing)?|hotfix(?:es)?|regressions?|errors?|broken|failures?|fails?|failing|repair(?:s|ed|ing)?|crash(?:es|ed|ing)?|resolve[sd]?|resolving|correct(?:s|ed|ing|ion)|incorrect(?:ly)?|wrong|typos?|defects?|glitch(?:es)?|faulty|misbehav\w*|hang(?:s|ing)?|leak(?:s|ing)?|off[\s-]by[\s-]one)\b/;
+const CONVENTIONAL_COMMIT_TYPE_PATTERN = /^\s*([a-z][a-z0-9-]*)(?:\([^)]*\))?!?:/;
+const CONVENTIONAL_BUG_TYPES = new Set(["bugfix", "fix", "hotfix"]);
+const CONVENTIONAL_ENHANCEMENT_TYPES = new Set(["enhancement", "feat", "feature"]);
+const BUG_FIX_ISSUE_REFERENCE_PATTERN = /\b(?:fix|fixes|fixed)\s*:?\s+(?:(?:[\w.-]+\/[\w.-]+)?#\d+\b|https?:\/\/github\.com\/[\w.-]+\/[\w.-]+\/issues\/\d+)/;
+const SECURITY_ADVISORY_ID_PATTERN = /\b(?:cve-\d{4}-\d{4,}|ghsa-[a-z0-9]{4}-[a-z0-9]{4}-[a-z0-9]{4})\b/;
+const VULNERABILITY_FIX_PATCH_PATTERN = /\b(sanitiz\w*|escape_?html|html\.escape|markupsafe|bleach\.clean|dompurify|shlex\.quote|secure_filename|safe_load|defusedxml|parameteriz\w*|prepared statement|timingsafeequal|compare_digest)\b|dangerouslysetinnerhtml|\.innerhtml\b|shell\s*=\s*true|\beval\s*\(|\bpickle\.loads?\s*\(|\byaml\.load\s*\(|\bos\.path\.(?:realpath|commonpath)\s*\(/;
+const PROTECTIVE_SECURITY_CONSTRUCT_PATTERN = /\b(compare_digest|timingsafeequal|secure_filename|shlex\.quote|defusedxml|safe_load|html\.escape|escape_html|markupsafe|bleach\.clean|dompurify|os\.path\.commonpath)\b/;
+const INTEGRITY_VALUE_PATTERN = /\b(checksums?|hexdigest|digests?|signatures?|sha256|sha512)\b/;
+const INTEGRITY_CHECK_PATTERN = /!=|==|\b(mismatch\w*|verif\w*|invalid|reject\w*|raise)\b/;
 const CODEQL_SECURITY_NOTIFICATION_PATTERN = /\b(codeql|code scanning)\b[\s\S]{0,80}\b(alerts?|notifications?)\b|\b(alerts?|notifications?)\b[\s\S]{0,80}\b(codeql|code scanning)\b/;
 const BEFORE_AFTER_ALERT_COUNT_PATTERN = /\b(?:before|from)\b[^0-9]{0,24}(\d+)[^0-9]{0,24}\b(?:after|to)\b[^0-9]{0,24}(\d+)/;
 const TRANSITION_ALERT_COUNT_PATTERN = /\b(?:alerts?|notifications?)\b[^0-9]{0,24}(\d+)\s*(?:->|→|to)\s*(\d+)/;
@@ -156,9 +178,13 @@ function matchesAnyPattern(value, patterns) {
   return patterns.some((pattern) => pattern.test(value));
 }
 
+function isPackageJsonPath(normalizedPath) {
+  return /(^|\/)package\.json$/.test(normalizedPath);
+}
+
 function isDependencyLockfilePath(normalizedPath) {
   return /^requirements.*\.txt$/.test(normalizedPath)
-    || /(^|\/)(poetry\.lock|package-lock\.json|pnpm-lock\.yaml|yarn\.lock|uv\.lock|pdm\.lock)$/.test(normalizedPath);
+    || /(^|\/)(poetry\.lock|package-lock\.json|npm-shrinkwrap\.json|pnpm-lock\.yaml|yarn\.lock|bun\.lockb?|uv\.lock|pdm\.lock|pipfile\.lock)$/.test(normalizedPath);
 }
 
 function hasPyprojectDependencyChange(patch) {
@@ -330,16 +356,79 @@ function parsePackageJsonDependencyTreeFromPatch(patch, mode = "after") {
   return extractPackageJsonDependencyTreeFromPatchLines(patch, mode);
 }
 
+function hasHeaderlessPackageJsonDependencyEntryChange(patch) {
+  return splitPatchLines(patch)
+    .filter((line) => isChangedPatchLine(line))
+    .map((line) => stripDiffLinePrefix(line).trim())
+    .some((line) => {
+      const entryMatch = line.match(/^"([^"]+)"\s*:\s*"([^"]*)",?$/);
+      if (!entryMatch) {
+        return false;
+      }
+      const [, key, value] = entryMatch;
+      return !PACKAGE_JSON_DEPENDENCY_METADATA_KEYS.has(key)
+        && !PACKAGE_JSON_ENGINE_KEYS.has(key)
+        && PACKAGE_JSON_DEPENDENCY_VALUE_PATTERN.test(value);
+    });
+}
+
 function hasPackageJsonDependencyChange(patch) {
   const beforeTree = parsePackageJsonDependencyTreeFromPatch(patch, "before");
   const afterTree = parsePackageJsonDependencyTreeFromPatch(patch, "after");
   if (!beforeTree && !afterTree) {
-    return false;
+    return hasHeaderlessPackageJsonDependencyEntryChange(patch);
   }
   if (!beforeTree || !afterTree) {
     return true;
   }
   return JSON.stringify(beforeTree) !== JSON.stringify(afterTree);
+}
+
+function collectPipfileChangedEntries(patch) {
+  const entries = [];
+  let section = null;
+  for (const rawLine of splitPatchLines(patch)) {
+    if (/^(diff --git |index |\+\+\+ |--- |\\ No newline at end of file)/.test(rawLine)) {
+      continue;
+    }
+    if (rawLine.startsWith("@@")) {
+      section = null;
+      continue;
+    }
+    const line = stripDiffLinePrefix(rawLine).trim();
+    if (!line || line.startsWith("#")) {
+      continue;
+    }
+    const headerMatch = line.match(/^\[\[?\s*([^\[\]]+?)\s*\]\]?$/);
+    if (headerMatch) {
+      section = headerMatch[1].replace(/["']/g, "").toLowerCase();
+      continue;
+    }
+    if (isChangedPatchLine(rawLine)) {
+      entries.push({
+        context: section ? (PIPFILE_SECTION_CONTEXTS[section] || "unknown") : "unknown",
+        isPackageEntry: /^["']?[a-z0-9][a-z0-9._-]*["']?\s*=\s*["'{*]/i.test(line),
+        section
+      });
+    }
+  }
+  return entries;
+}
+
+function hasPipfileDependencyChange(patch) {
+  return collectPipfileChangedEntries(patch).some((entry) => entry.isPackageEntry
+    && (entry.section === "packages" || entry.section === "dev-packages" || entry.context === "unknown"));
+}
+
+function classifyPipfileDependencyChange(patch) {
+  const contexts = collectPipfileChangedEntries(patch).map((entry) => entry.context);
+  if (contexts.includes("runtime")) {
+    return "runtime";
+  }
+  if (contexts.includes("unknown") || !contexts.includes("dev")) {
+    return "unknown";
+  }
+  return "dev";
 }
 
 function hasDependencySurfaceChange(normalizedPath, patch) {
@@ -349,10 +438,146 @@ function hasDependencySurfaceChange(normalizedPath, patch) {
   if (normalizedPath === "pyproject.toml") {
     return hasPyprojectDependencyChange(patch);
   }
-  if (normalizedPath === "package.json") {
+  if (isPackageJsonPath(normalizedPath)) {
     return hasPackageJsonDependencyChange(patch);
   }
+  if (normalizedPath === "pipfile") {
+    return hasPipfileDependencyChange(patch);
+  }
   return false;
+}
+
+function isDevRequirementsPath(normalizedPath) {
+  return DEV_REQUIREMENTS_PATH_PATTERN.test(normalizedPath);
+}
+
+function classifyPackageJsonDependencyChange(patch) {
+  const beforeTree = parsePackageJsonDependencyTreeFromPatch(patch, "before");
+  const afterTree = parsePackageJsonDependencyTreeFromPatch(patch, "after");
+  if (!beforeTree || !afterTree) {
+    return "unknown";
+  }
+  const sections = new Set([...Object.keys(beforeTree), ...Object.keys(afterTree)]);
+  const changedSections = [...sections].filter((section) => JSON.stringify(beforeTree[section] ?? null) !== JSON.stringify(afterTree[section] ?? null));
+  if (changedSections.length === 0) {
+    return "unknown";
+  }
+  return changedSections.every((section) => section === "devDependencies") ? "dev" : "runtime";
+}
+
+function classifyPyprojectDependencyContext(table, key) {
+  if (!table) {
+    return "unknown";
+  }
+  if (table === "dependency-groups" || table === "tool.poetry.dev-dependencies" || table === "tool.pdm.dev-dependencies") {
+    return "dev";
+  }
+  const poetryGroupMatch = table.match(/^tool\.poetry\.group\.([^.]+)\.dependencies$/);
+  if (poetryGroupMatch) {
+    return poetryGroupMatch[1] === "main" ? "runtime" : "dev";
+  }
+  if (table === "tool.uv" && key === "dev-dependencies") {
+    return "dev";
+  }
+  if (table === "project.optional-dependencies") {
+    if (!key) {
+      return "unknown";
+    }
+    return DEV_DEPENDENCY_GROUP_NAMES.has(key) ? "dev" : "runtime";
+  }
+  if (table.startsWith("tool.") && table !== "tool.poetry" && !/dependencies|extras/.test(table)) {
+    return "ignored";
+  }
+  return "runtime";
+}
+
+function classifyPyprojectDependencyChange(patch) {
+  let table = null;
+  let arrayKey = null;
+  let sawDevChange = false;
+  let sawUnknownChange = false;
+
+  for (const rawLine of splitPatchLines(patch)) {
+    if (/^(diff --git |index |\+\+\+ |--- |\\ No newline at end of file)/.test(rawLine)) {
+      continue;
+    }
+    if (rawLine.startsWith("@@")) {
+      table = null;
+      arrayKey = null;
+      continue;
+    }
+    const changed = isChangedPatchLine(rawLine);
+    const line = stripDiffLinePrefix(rawLine).trim();
+    if (!line || line.startsWith("#")) {
+      continue;
+    }
+
+    let lineKey = arrayKey;
+    const headerMatch = line.match(/^\[\[?\s*([^\]]+?)\s*\]\]?$/);
+    if (headerMatch && !arrayKey) {
+      table = headerMatch[1].replace(/["']/g, "").toLowerCase();
+      lineKey = null;
+    } else if (!arrayKey) {
+      const keyMatch = line.match(/^([a-z0-9_-]+)\s*=\s*(.*)$/i);
+      if (keyMatch) {
+        lineKey = keyMatch[1].toLowerCase();
+        if (keyMatch[2].startsWith("[") && !keyMatch[2].includes("]")) {
+          arrayKey = lineKey;
+        }
+      }
+    } else if (line.startsWith("]")) {
+      arrayKey = null;
+    }
+
+    if (!changed) {
+      continue;
+    }
+    const context = classifyPyprojectDependencyContext(table, lineKey);
+    if (context === "dev") {
+      sawDevChange = true;
+    } else if (context === "unknown") {
+      sawUnknownChange = true;
+    } else if (context !== "ignored") {
+      return "runtime";
+    }
+  }
+
+  if (sawUnknownChange || !sawDevChange) {
+    return "unknown";
+  }
+  return "dev";
+}
+
+function classifyDependencyManifestChange(normalizedPath, patch) {
+  if (isDevRequirementsPath(normalizedPath)) {
+    return "dev";
+  }
+  if (isPackageJsonPath(normalizedPath)) {
+    return classifyPackageJsonDependencyChange(patch);
+  }
+  if (normalizedPath === "pyproject.toml") {
+    return classifyPyprojectDependencyChange(patch);
+  }
+  if (normalizedPath === "pipfile") {
+    return classifyPipfileDependencyChange(patch);
+  }
+  return "runtime";
+}
+
+function isDevOnlyDependencyChange(filesWithContext, titleDeclaresDevDependencies = false) {
+  const manifestFiles = filesWithContext.filter((file) => {
+    const normalizedPath = String(file.filename || "").toLowerCase();
+    return new Set(file.categories || []).has("dependencies")
+      && (!isDependencyLockfilePath(normalizedPath) || /^requirements/.test(normalizedPath));
+  });
+  if (manifestFiles.length === 0) {
+    return titleDeclaresDevDependencies
+      && filesWithContext.some((file) => new Set(file.categories || []).has("dependencies"));
+  }
+  return manifestFiles.every((file) => {
+    const classification = classifyDependencyManifestChange(String(file.filename || "").toLowerCase(), String(file.patch || ""));
+    return classification === "dev" || (classification === "unknown" && titleDeclaresDevDependencies);
+  });
 }
 
 function changedPatchBodyLines(patch) {
@@ -411,11 +636,49 @@ function hasDependencyVersionMutation(patch) {
     && removedLines.some((line) => hasVersionSignal(line));
 }
 
-function hasVulnerabilityKeywordEvidence(text) {
-  return /\b(vulnerab\w*|advisory|cve-\d{4}-\d+|ghsa-[a-z0-9-]+|exploit(?:able)?|security advisory|security notification)\b/.test(text);
+const URL_IN_TEXT_PATTERN = /https?:\/\/[^\s)\]>"'`]+/gi;
+const ADVISORY_ID_IN_URL_PATTERN = /\b(?:ghsa-[a-z0-9]{4}-[a-z0-9]{4}-[a-z0-9]{4}|cve-\d{4}-\d{4,})\b/gi;
+
+function advisoryIdsFromUrl(url) {
+  return ` ${(url.match(ADVISORY_ID_IN_URL_PATTERN) || []).join(" ")} `;
 }
 
-function hasDependencyVulnerabilityRemediationEvidence({ normalizedPath, patch, rawPatch, securityContextText }) {
+function ownDescriptionText(body) {
+  return String(body || "")
+    .replace(/<details\b[\s\S]*?<\/details>/gi, "\n")
+    .replace(URL_IN_TEXT_PATTERN, advisoryIdsFromUrl)
+    .replace(/<blockquote\b[\s\S]*?<\/blockquote>/gi, "\n")
+    .split(/\r?\n/)
+    .filter((line) => !/^\s*>/.test(line))
+    .join("\n");
+}
+
+function isToolingOnlyChange(filesWithContext) {
+  return filesWithContext.length > 0
+    && filesWithContext.some((file) => (file.categories || []).includes("tooling"))
+    && filesWithContext.every((file) => {
+      const fileCategories = file.categories || [];
+      return fileCategories.length > 0 && fileCategories.every((category) => TOOLING_ONLY_CATEGORIES.has(category));
+    });
+}
+
+function hasVulnerabilityKeywordEvidence(text) {
+  return hasAffirmedVulnerabilityTerm(text);
+}
+
+function advisoryFindingsForPath(dependencyAdvisories, normalizedPath) {
+  return [...(dependencyAdvisories?.remediated || []), ...(dependencyAdvisories?.introduced || [])]
+    .filter((finding) => (finding.files || []).some((filename) => String(filename).toLowerCase() === normalizedPath));
+}
+
+function hasAdvisoryCheckFor(dependencyAdvisories, normalizedPath) {
+  return dependencyAdvisories?.status === "checked" && Boolean(dependencyFileKind(normalizedPath));
+}
+
+function hasDependencyVulnerabilityRemediationEvidence({ normalizedPath, patch, rawPatch, securityContextText, dependencyAdvisories }) {
+  if (hasAdvisoryCheckFor(dependencyAdvisories, normalizedPath)) {
+    return advisoryFindingsForPath(dependencyAdvisories, normalizedPath).length > 0;
+  }
   const patchWithDiffMarkers = String(rawPatch || patch || "").toLowerCase();
   const changedPatch = String(patch || changedPatchBodyText(patchWithDiffMarkers)).toLowerCase();
   if (!hasDependencySurfaceChange(normalizedPath, patchWithDiffMarkers)) {
@@ -542,45 +805,30 @@ function isAutobotClassificationInfrastructure(normalizedPath) {
     || /^(test|tests)\/(?:(test_)?autobot[^/]*|smart_link[^/]*|test_smart_link[^/]*|deterministic_scenario_[a-z_]+|javascript_test_harness)(\.test)?\.(cjs|mjs|js|ts|py)$/.test(normalizedPath);
 }
 
-const ACTION_PIN_LINE_PATTERN = /^\s*-?\s*uses:\s*[a-z0-9_.-]+\/[a-z0-9_.\/-]+@\S+/m;
-const WORKFLOW_TEST_COMMAND_PATTERN = /\b(?:pytest|unittest|tox|jest|vitest|mocha)\b|\bnode\s+--test\b|\b(?:npm|yarn|pnpm|bun)\s+(?:run\s+)?test\b|\bpoe\s+test\b|\b(?:go|cargo)\s+test\b|^\s*-?\s*name:.*\btests?\b/m;
-
-function hasActionPinEvidence(text) {
-  return ACTION_PIN_LINE_PATTERN.test(String(text || "").toLowerCase());
+function hasWorkflowTextEvidence(text) {
+  return /workflow_dispatch|schedule:|cron:|jobs:|steps:|runs-on:|uses:\s*actions\/|pull_request:|push:|pipeline|orchestrat/.test(text);
 }
 
 function hasWorkflowTestExecutionEvidence(filesWithContext) {
-  return (filesWithContext || []).some((file) => {
+  return filesWithContext.some((file) => {
     const normalizedPath = String(file.filename || "").toLowerCase();
-    if (!matchesWorkflowFilePath(normalizedPath)) {
-      return false;
-    }
-    return changedPatchBodyLines(String(file.patch || "").toLowerCase())
-      .some((line) => WORKFLOW_TEST_COMMAND_PATTERN.test(line));
+    if (!matchesWorkflowFilePath(normalizedPath)) return false;
+    return WORKFLOW_TEST_EXECUTION_PATTERN.test(changedPatchBodyText(String(file.patch || "").toLowerCase()));
   });
 }
 
 function isActionPinOnlyChange(filesWithContext) {
-  let sawActionPin = false;
-  for (const file of filesWithContext || []) {
+  return filesWithContext.length > 0 && filesWithContext.every((file) => {
     const normalizedPath = String(file.filename || "").toLowerCase();
-    if (!matchesWorkflowFilePath(normalizedPath)) {
-      return false;
-    }
-    const changedLines = changedPatchBodyLines(String(file.patch || "").toLowerCase())
-      .filter((line) => line.trim().length > 0);
-    for (const line of changedLines) {
-      if (!ACTION_PIN_LINE_PATTERN.test(line)) {
-        return false;
-      }
-      sawActionPin = true;
-    }
-  }
-  return sawActionPin;
+    const changedLines = changedPatchBodyLines(String(file.patch || "").toLowerCase()).filter((line) => line.trim());
+    return matchesWorkflowFilePath(normalizedPath)
+      && changedLines.length > 0
+      && changedLines.every((line) => WORKFLOW_ACTION_REFERENCE_PATTERN.test(line));
+  });
 }
 
-function hasWorkflowTextEvidence(text) {
-  return /workflow_dispatch|schedule:|cron:|jobs:|steps:|runs-on:|uses:\s*actions\/|pull_request:|push:|pipeline|orchestrat/.test(text);
+function hasWorkflowActionReferenceChange(patchText) {
+  return WORKFLOW_ACTION_REFERENCE_PATTERN.test(patchText);
 }
 
 function hasWorkflowSignal(normalizedPath, text) {
@@ -597,7 +845,7 @@ function matchesUiPath(normalizedPath) {
   return /(^|\/)(components?|ui|views?|templates|static|styles?|themes?|frontend)(\/|$)/.test(normalizedPath)
     || /(^|\/)presentation\/apps\//.test(normalizedPath)
     || /(^|\/)(gui_[^/]+|[^/]+_gui)\.py$/.test(normalizedPath)
-    || /(^|\/)(ui|application)\/(audio|train|image|video|chat|translate)\/app\.py$/.test(normalizedPath)
+    || /(^|\/)(ui|application)\/[^/]+\/app\.py$/.test(normalizedPath)
     || /\.(css|scss|sass|less|tsx|jsx|vue|svelte|html)$/.test(normalizedPath);
 }
 
@@ -766,8 +1014,8 @@ function hasSecurityTextEvidence(patch) {
     || /\bcsrf\b/.test(patch)
     || /\bxss\b/.test(patch)
     || /\bjwt\b/.test(patch)
-    || /\brauth(?:entication|orization)?\b/.test(patch)
-    || /\brauthz\b/.test(patch)
+    || /\bauth(?:entication|orization)?\b/.test(patch)
+    || /\bauthz\b/.test(patch)
     || /\brbac\b/.test(patch)
     || /\bleast privilege\b/.test(patch)
     || /\bpermissions?\s*[:=]/.test(patch);
@@ -784,6 +1032,23 @@ function hasSecurityEvidence(normalizedPath, patch) {
     || hasHardeningEvidence(text, pathBased)
     || hasPenTestEvidence(text, pathBased)
   );
+}
+
+function hasSecurityIntentText(text) {
+  return /\bsecurity\b/.test(text)
+    || hasVulnerabilityKeywordEvidence(text);
+}
+
+function hasVulnerabilityFixPatchEvidence(patch) {
+  return VULNERABILITY_FIX_PATCH_PATTERN.test(patch)
+    || VULNERABILITY_CLASS_TEXT_PATTERN.test(patch);
+}
+
+function hasProtectiveSecurityChange(rawPatch) {
+  return patchLinesWithPrefix(rawPatch, "+")
+    .map((line) => stripDiffLinePrefix(line))
+    .some((line) => PROTECTIVE_SECURITY_CONSTRUCT_PATTERN.test(line)
+      || INTEGRITY_VALUE_PATTERN.test(line) && INTEGRITY_CHECK_PATTERN.test(line));
 }
 
 function hasVulnerabilityEvidence(text, hasSecurityPath = false) {
@@ -824,14 +1089,25 @@ function hasBreakingChangeEvidence(normalizedPath, patch) {
     && hasBreakingChangeStructuralEvidence(normalizedPath, patch);
 }
 
-function deriveTitleSignals(prSignalText) {
-  const bug = /\b(bug|fix|fixes|fixed|regression|hotfix|error|broken|failure|repair)\b/.test(prSignalText);
-  const enhancement = !bug && /(^|\s)(feat|feature|enhancement)(:|\b)/.test(prSignalText);
+function hasBugFixIssueReference(bodyText) {
+  return BUG_FIX_ISSUE_REFERENCE_PATTERN.test(String(bodyText || "").replace(/<!--[\s\S]*?-->/g, ""));
+}
+
+function deriveTitleSignals(prSignalText, prBodyText = "") {
+  const conventionalType = prSignalText.match(CONVENTIONAL_COMMIT_TYPE_PATTERN)?.[1] || "";
+  const titleEnhancement = conventionalType
+    ? CONVENTIONAL_ENHANCEMENT_TYPES.has(conventionalType)
+    : /(^|\s)(feat|feature|enhancement)(:|\b)/.test(prSignalText);
+  const bug = conventionalType
+    ? CONVENTIONAL_BUG_TYPES.has(conventionalType)
+    : BUG_TITLE_TEXT_PATTERN.test(prSignalText) || (!titleEnhancement && hasBugFixIssueReference(prBodyText));
+  const enhancement = !bug && titleEnhancement;
   const documentation = /\b(doc|docs|documentation|readme)\b/.test(prSignalText);
-  const security = /\b(security|vulnerab\w*|advisory|cve-\d{4}-\d+|ghsa-[a-z0-9-]+)\b/.test(prSignalText);
+  const security = hasSecurityIntentText(prSignalText);
   const ui = /\b(ui|ux|frontend)\b/.test(prSignalText);
   return {
     bug,
+    conventionalType,
     enhancement,
     documentation,
     security,
@@ -875,7 +1151,7 @@ function classifyFile(file) {
   ) {
     categories.add("docker");
   }
-  if (/^scripts\//.test(normalized) || /^\.github\/scripts\//.test(normalized) || /^\.vscode\//.test(normalized)) {
+  if (/^(scripts|tools)\//.test(normalized) || /^\.github\/scripts\//.test(normalized) || /^\.vscode\//.test(normalized)) {
     categories.add("tooling");
   }
   if (hasDependencySurfaceChange(normalized, patch)) {
@@ -883,7 +1159,8 @@ function classifyFile(file) {
   }
   if (
     /^pyproject\.toml$/.test(normalized)
-    || /^package\.json$/.test(normalized)
+    || isPackageJsonPath(normalized)
+    || /^pipfile$/.test(normalized)
     || /^manifest\.in$/.test(normalized)
     || /^tox\.ini$/.test(normalized)
     || /^setup\.(cfg|py)$/.test(normalized)
@@ -1034,7 +1311,9 @@ function deriveSignals(file) {
   const structuralBreakingSignal = hasBreakingChangeStructuralEvidence(normalizedPath, patch)
     && (
       ["removed", "renamed"].includes(file.status)
-      || hasPatchLineMatch(file, "-", /\b(remove|drop|delete|deprecat|disable|rename|migrate)\b/)
+      || (isPublicPackageContractPath(normalizedPath)
+        ? removesPublicName(rawPatch)
+        : hasPatchLineMatch(file, "-", /\b(remove|drop|delete|deprecat|disable|rename|migrate)\b/))
     );
   if (allowsVersionCriticalTextSignals && (hasBreakingChangeEvidence(normalizedPath, patch) || structuralBreakingSignal)) {
     signals.add("breaking-change");
@@ -1321,7 +1600,7 @@ function deriveTechnicalLabels(filesWithContext) {
       if (/branches:|branches-ignore:|tags:|tags-ignore:|paths:|paths-ignore:/.test(workflowPatchText)) addTechnicalLabel(technicalLabels, "branch filter");
       if (/upload-artifact|download-artifact/.test(workflowPatchText)) addTechnicalLabel(technicalLabels, "artifact upload");
       if (/actions\/cache|cache-hit|restore-keys|cache:/.test(workflowPatchText)) addTechnicalLabel(technicalLabels, "cache restore");
-      if (hasActionPinEvidence(workflowPatchText)) addTechnicalLabel(technicalLabels, "action pin");
+      if (hasWorkflowActionReferenceChange(workflowPatchText)) addTechnicalLabel(technicalLabels, "action pin");
     }
 
     if (autobotClassificationInfrastructure) {
@@ -1345,15 +1624,15 @@ function deriveTechnicalLabels(filesWithContext) {
     }
 
     if (ACCESSIBILITY_TEXT_PATTERN.test(text)) {
-      if (/keyboard|keybind|shortcut|tabindex/.test(text)) addTechnicalLabel(technicalLabels, "keyboard nav");
+      if (/\b(?:keyboard|keybind|shortcut|tabindex)s?\b/.test(text)) addTechnicalLabel(technicalLabels, "keyboard nav");
       if (/screen reader|aria-/.test(text)) addTechnicalLabel(technicalLabels, "screen reader");
-      if (/focus/.test(text)) addTechnicalLabel(technicalLabels, "focus order");
+      if (/\b(?:focus)s?\b/.test(text)) addTechnicalLabel(technicalLabels, "focus order");
     }
 
     if (sourceCodeSurface && LOCALIZATION_TEXT_PATTERN.test(text)) {
       addTechnicalLabel(technicalLabels, "localization");
-      if (/translation|translations|gettext|catalog/.test(text)) addTechnicalLabel(technicalLabels, "translation catalog");
-      if (/locale|message|string/.test(text)) addTechnicalLabel(technicalLabels, "locale string");
+      if (/\b(?:translation|translations|gettext|catalog)s?\b/.test(text)) addTechnicalLabel(technicalLabels, "translation catalog");
+      if (/\b(?:locale|message|string)s?\b/.test(text)) addTechnicalLabel(technicalLabels, "locale string");
       if (/\brtl\b|right-to-left/.test(text)) addTechnicalLabel(technicalLabels, "rtl layout");
     }
 
@@ -1420,7 +1699,7 @@ function deriveTechnicalLabels(filesWithContext) {
 
     if (/codeowners$/i.test(normalizedPath)) {
       addTechnicalLabel(technicalLabels, "codeowners");
-      if (/review/.test(text)) addTechnicalLabel(technicalLabels, "review rule");
+      if (/\b(?:review)s?\b/.test(text)) addTechnicalLabel(technicalLabels, "review rule");
       if (/\*/.test(patch) || /src\//.test(patch)) addTechnicalLabel(technicalLabels, "path ownership");
     }
     if (/\.github\/(issue_template|issue-?templates?)\//.test(normalizedPath) || /issue forms?/.test(normalizedPath)) {
@@ -1441,20 +1720,24 @@ function deriveTechnicalLabels(filesWithContext) {
         if (/==|~=|\^/.test(patch)) addTechnicalLabel(technicalLabels, "version pin");
       }
     }
-    if (normalizedPath === "package.json") {
+    if (isPackageJsonPath(normalizedPath)) {
       addTechnicalLabel(technicalLabels, "package manifest");
       if (hasPackageJsonDependencyChange(rawPatch)) addTechnicalLabel(technicalLabels, "dependency group");
       if (/"scripts"\s*:/.test(text)) addTechnicalLabel(technicalLabels, "task runner");
+    }
+    if (normalizedPath === "pipfile" && hasPipfileDependencyChange(rawPatch)) {
+      addTechnicalLabel(technicalLabels, "requirement file");
+      addTechnicalLabel(technicalLabels, "dependency group");
     }
     if (/poetry\.lock$/.test(normalizedPath)) {
       addTechnicalLabel(technicalLabels, "lockfile");
       addTechnicalLabel(technicalLabels, "poetry lock");
     }
-    if (/package-lock\.json$/.test(normalizedPath)) {
+    if (/package-lock\.json$|npm-shrinkwrap\.json$/.test(normalizedPath)) {
       addTechnicalLabel(technicalLabels, "lockfile");
       addTechnicalLabel(technicalLabels, "package lock");
     }
-    if (/pnpm-lock\.yaml$|yarn\.lock$|uv\.lock$|pdm\.lock$|requirements.*\.txt$/.test(normalizedPath)) {
+    if (/pnpm-lock\.yaml$|yarn\.lock$|bun\.lockb?$|uv\.lock$|pdm\.lock$|pipfile\.lock$|requirements.*\.txt$/.test(normalizedPath)) {
       addTechnicalLabel(technicalLabels, "lockfile");
     }
 
@@ -1462,22 +1745,22 @@ function deriveTechnicalLabels(filesWithContext) {
       addTechnicalLabel(technicalLabels, "dockerfile");
       addTechnicalLabel(technicalLabels, "image");
       if (/^from .*:/m.test(addedPatch) || /image:/.test(patch)) addTechnicalLabel(technicalLabels, "image tag");
-      if (/cache-from|cache-to|buildx/.test(patch)) addTechnicalLabel(technicalLabels, "layer cache");
+      if (/\b(?:cache-from|cache-to|buildx)s?\b/.test(patch)) addTechnicalLabel(technicalLabels, "layer cache");
     }
     if (/compose\.ya?ml$/.test(normalizedPath)) addTechnicalLabel(technicalLabels, "compose");
     if (/^docker\//.test(normalizedPath)) addTechnicalLabel(technicalLabels, "image");
     if (matchesWorkflowFilePath(normalizedPath) && /build|publish|release|package/.test(text)) {
       addTechnicalLabel(technicalLabels, "build job");
-      if (/wheel|pypi|python -m build/.test(text)) addTechnicalLabel(technicalLabels, "wheel");
-      if (/docker|image/.test(text)) addTechnicalLabel(technicalLabels, "image");
+      if (/\b(?:wheel|pypi|python -m build)s?\b/.test(text)) addTechnicalLabel(technicalLabels, "wheel");
+      if (/\b(?:docker|image)s?\b/.test(text)) addTechnicalLabel(technicalLabels, "image");
     }
-    if (/deploy|staging|prod|production/.test(normalizedPath) || /\bstaging\b|\bproduction\b|\bprod\b|rollback|rollout|smoke/.test(patch)) {
+    if (!documentationSurface && (/(^|[/._-])(deploy(?:ment)?s?|staging|prod|production)([/._-]|$)/.test(normalizedPath) || /\b(?:staging|production|prod|rollbacks?|rollouts?|smoke (?:tests?|checks?))\b/.test(patch))) {
       addTechnicalLabel(technicalLabels, "deploy job");
-      if (/staging/.test(text)) addTechnicalLabel(technicalLabels, "staging deploy");
-      if (/production|prod/.test(text)) addTechnicalLabel(technicalLabels, "prod deploy");
-      if (/rollout|gate/.test(text)) addTechnicalLabel(technicalLabels, "rollout gate");
-      if (/smoke/.test(text)) addTechnicalLabel(technicalLabels, "smoke check");
-      if (/rollback/.test(text)) addTechnicalLabel(technicalLabels, "rollback hook");
+      if (/\b(?:staging)s?\b/.test(text)) addTechnicalLabel(technicalLabels, "staging deploy");
+      if (/\b(?:production|prod)s?\b/.test(text)) addTechnicalLabel(technicalLabels, "prod deploy");
+      if (/\b(?:rollouts?|gates?|gated)\b/.test(text)) addTechnicalLabel(technicalLabels, "rollout gate");
+      if (/\b(?:smoke)s?\b/.test(text)) addTechnicalLabel(technicalLabels, "smoke check");
+      if (/\b(?:rollback)s?\b/.test(text)) addTechnicalLabel(technicalLabels, "rollback hook");
     }
 
     if (apiSurface) {
@@ -1485,12 +1768,12 @@ function deriveTechnicalLabels(filesWithContext) {
       if (hasApiText) {
         if (/graphql|\.gql$|\.graphql$/.test(text)) {
           addTechnicalLabel(technicalLabels, "graphql");
-          if (/resolver/.test(text)) addTechnicalLabel(technicalLabels, "resolver");
+          if (/\b(?:resolver)s?\b/.test(text)) addTechnicalLabel(technicalLabels, "resolver");
           if (/type\s+\w+|extend type|input\s+\w+/.test(text)) addTechnicalLabel(technicalLabels, "schema field");
-        } else if (/webhook/.test(text)) {
+        } else if (/\b(?:webhook)s?\b/.test(text)) {
           addTechnicalLabel(technicalLabels, "webhook");
-          if (/payload|event/.test(text)) addTechnicalLabel(technicalLabels, "webhook payload");
-          if (/retry/.test(text)) addTechnicalLabel(technicalLabels, "webhook retry");
+          if (/\b(?:payload|event)s?\b/.test(text)) addTechnicalLabel(technicalLabels, "webhook payload");
+          if (/\b(?:retry)s?\b/.test(text)) addTechnicalLabel(technicalLabels, "webhook retry");
         } else {
           addTechnicalLabel(technicalLabels, "route");
           if (hasRouteParameterEvidence(patch)) addTechnicalLabel(technicalLabels, "route param");
@@ -1520,22 +1803,22 @@ function deriveTechnicalLabels(filesWithContext) {
       if (/\bjwt\b/.test(text)) {
         addTechnicalLabel(technicalLabels, "jwt");
         if (/expiry|expires|exp\b/.test(text)) addTechnicalLabel(technicalLabels, "jwt expiry");
-        if (/claims?/.test(text)) addTechnicalLabel(technicalLabels, "jwt claim");
+        if (/\b(?:claims?)s?\b/.test(text)) addTechnicalLabel(technicalLabels, "jwt claim");
       }
-      if (/refresh token/.test(text)) {
+      if (/\b(?:refresh token)s?\b/.test(text)) {
         addTechnicalLabel(technicalLabels, "refresh token");
-        if (/rotation/.test(text)) addTechnicalLabel(technicalLabels, "token rotation");
-        if (/revoke|revocation/.test(text)) addTechnicalLabel(technicalLabels, "token revocation");
+        if (/\b(?:rotation)s?\b/.test(text)) addTechnicalLabel(technicalLabels, "token rotation");
+        if (/\b(?:revoke|revocation)s?\b/.test(text)) addTechnicalLabel(technicalLabels, "token revocation");
       }
       if (/\brbac\b|\brole\b/.test(text)) {
         addTechnicalLabel(technicalLabels, "rbac");
-        if (/role map/.test(text)) addTechnicalLabel(technicalLabels, "role map");
-        if (/role check|permission check|authorize/.test(text)) addTechnicalLabel(technicalLabels, "role check");
+        if (/\b(?:role map)s?\b/.test(text)) addTechnicalLabel(technicalLabels, "role map");
+        if (/\b(?:role check|permission check|authorize)s?\b/.test(text)) addTechnicalLabel(technicalLabels, "role check");
       }
       if (/\boauth\b|\bscope\b/.test(text)) {
         addTechnicalLabel(technicalLabels, "oauth scope");
-        if (/scope map/.test(text)) addTechnicalLabel(technicalLabels, "scope map");
-        if (/scope check/.test(text)) addTechnicalLabel(technicalLabels, "scope check");
+        if (/\b(?:scope map)s?\b/.test(text)) addTechnicalLabel(technicalLabels, "scope map");
+        if (/\b(?:scope check)s?\b/.test(text)) addTechnicalLabel(technicalLabels, "scope check");
       }
       if (/\bcsrf\b/.test(text)) addTechnicalLabel(technicalLabels, "csrf");
       if (/\bauthz\b|authorization|authorize/.test(text)) addTechnicalLabel(technicalLabels, "authz");
@@ -1556,14 +1839,14 @@ function deriveTechnicalLabels(filesWithContext) {
         if (/\benum\b/.test(text)) addTechnicalLabel(technicalLabels, "enum value");
         if (/\bminimum\b|\bmaximum\b|\bpattern\b|\brequired\b/.test(text)) addTechnicalLabel(technicalLabels, "field rule");
       }
-      if (/typing|type alias|typeddict|dataclass/.test(text)) {
+      if (/\b(?:typing|type alias|typeddict|dataclass)s?\b/.test(text)) {
         addTechnicalLabel(technicalLabels, "public type");
-        if (/alias/.test(text)) addTechnicalLabel(technicalLabels, "type alias");
-        if (/export/.test(text)) addTechnicalLabel(technicalLabels, "type export");
+        if (/\b(?:alias)s?\b/.test(text)) addTechnicalLabel(technicalLabels, "type alias");
+        if (/\b(?:export)s?\b/.test(text)) addTechnicalLabel(technicalLabels, "type export");
       }
-      if (/generated|codegen|sdk/.test(text)) {
+      if (/\b(?:generated|codegen|sdk)s?\b/.test(text)) {
         addTechnicalLabel(technicalLabels, "generated type");
-        if (/generated|codegen/.test(text)) addTechnicalLabel(technicalLabels, "codegen output");
+        if (/\b(?:generated|codegen)s?\b/.test(text)) addTechnicalLabel(technicalLabels, "codegen output");
         if (/\bsdk\b/.test(text)) addTechnicalLabel(technicalLabels, "sdk type");
       }
     }
@@ -1572,14 +1855,14 @@ function deriveTechnicalLabels(filesWithContext) {
       addTechnicalLabel(technicalLabels, "migration file");
       if (/\bseed\b/.test(text)) addTechnicalLabel(technicalLabels, "seed data");
       if (/rename table|alter table.*rename/.test(text)) addTechnicalLabel(technicalLabels, "table rename");
-      if (destructive) {
+      if (destructive || DESTRUCTIVE_SQL_STATEMENT_PATTERN.test(patch)) {
         addTechnicalLabel(technicalLabels, "destructive migration");
         if (/drop column|column .*drop/.test(text)) addTechnicalLabel(technicalLabels, "column drop");
-        if (/drop table/.test(text)) addTechnicalLabel(technicalLabels, "table drop");
+        if (/\b(?:drop table)s?\b/.test(text)) addTechnicalLabel(technicalLabels, "table drop");
       } else {
         addTechnicalLabel(technicalLabels, "additive migration");
         if (/add column|column .*add/.test(text)) addTechnicalLabel(technicalLabels, "column add");
-        if (/create table|add table/.test(text)) addTechnicalLabel(technicalLabels, "table add");
+        if (/\b(?:create table|add table)s?\b/.test(text)) addTechnicalLabel(technicalLabels, "table add");
       }
     }
 
@@ -1587,14 +1870,14 @@ function deriveTechnicalLabels(filesWithContext) {
       if (/\bselect\b|\bread\b/.test(text)) {
         addTechnicalLabel(technicalLabels, "read query");
         if (/\bindex\b/.test(text)) addTechnicalLabel(technicalLabels, "index usage");
-        if (/result|shape|columns?/.test(text)) addTechnicalLabel(technicalLabels, "result shape");
+        if (/\b(?:result|shape|columns?)s?\b/.test(text)) addTechnicalLabel(technicalLabels, "result shape");
       }
       if (/\binsert\b|\bupdate\b|\bdelete\b|\bupsert\b|\bwrite\b/.test(text)) {
         addTechnicalLabel(technicalLabels, "write query");
         if (/\bupsert\b/.test(text)) addTechnicalLabel(technicalLabels, "upsert");
         if (/\bbulk\b/.test(text)) addTechnicalLabel(technicalLabels, "bulk write");
       }
-      if (/create index|drop index|alter index/.test(text)) addTechnicalLabel(technicalLabels, "index ddl");
+      if (/\b(?:create index|drop index|alter index)s?\b/.test(text)) addTechnicalLabel(technicalLabels, "index ddl");
     }
 
     if (!matchesWorkflowFilePath(normalizedPath) && (runtimeContractSurface || runtimeTextSurface)) {
@@ -1619,7 +1902,7 @@ function deriveTechnicalLabels(filesWithContext) {
       if (runtimePathEvidence && (/\blinux\b|\bubuntu\b/.test(text) || /linux/.test(normalizedPath))) {
         addTechnicalLabel(technicalLabels, "os");
         addTechnicalLabel(technicalLabels, "linux");
-        if (/apt-get|dnf|pacman|yum/.test(text)) addTechnicalLabel(technicalLabels, "package install");
+        if (/\b(?:apt-get|dnf|pacman|yum)s?\b/.test(text)) addTechnicalLabel(technicalLabels, "package install");
         if (/shared lib|ld_library_path|\.so\b/.test(text)) addTechnicalLabel(technicalLabels, "shared lib");
       }
       if (runtimePathEvidence && /\bmacos\b/.test(text)) {
@@ -1628,12 +1911,12 @@ function deriveTechnicalLabels(filesWithContext) {
       }
       if (runtimePathEvidence && /\bcuda\b|\bnvidia\b/.test(text)) {
         addTechnicalLabel(technicalLabels, "cuda");
-        if (/gpu memory|vram/.test(text)) addTechnicalLabel(technicalLabels, "gpu memory");
-        if (/kernel launch|cuda launch/.test(text)) addTechnicalLabel(technicalLabels, "kernel launch");
+        if (/\b(?:gpu memory|vram)s?\b/.test(text)) addTechnicalLabel(technicalLabels, "gpu memory");
+        if (/\b(?:kernel launch|cuda launch)s?\b/.test(text)) addTechnicalLabel(technicalLabels, "kernel launch");
       }
       if (runtimePathEvidence && /env[_ -]?var|os\.environ|getenv|dotenv/.test(text)) {
         addTechnicalLabel(technicalLabels, "env var");
-        if (/dotenv|load env/.test(text)) addTechnicalLabel(technicalLabels, "env loading");
+        if (/\b(?:dotenv|load env)s?\b/.test(text)) addTechnicalLabel(technicalLabels, "env loading");
         if (/\bdefault\b/.test(text)) addTechnicalLabel(technicalLabels, "env default");
       }
     }
@@ -1644,7 +1927,7 @@ function deriveTechnicalLabels(filesWithContext) {
         addTechnicalLabel(technicalLabels, "shell command");
       }
     }
-    if (hasFilesystemPatchEvidence(normalizedPath, patch)) {
+    if (!documentationSurface && !testSurface && hasFilesystemPatchEvidence(normalizedPath, patch)) {
       addTechnicalLabel(technicalLabels, "filesystem");
       addSpecificFilesystemLabels(technicalLabels, text);
     }
@@ -1662,16 +1945,16 @@ function deriveTechnicalLabels(filesWithContext) {
 
     if (hasFeatureFlagEvidence(normalizedPath, text)) {
       addTechnicalLabel(technicalLabels, "feature toggle");
-      if (/kill switch/.test(text)) addTechnicalLabel(technicalLabels, "kill switch");
-      if (/default/.test(text)) addTechnicalLabel(technicalLabels, "default state");
-      if (/cohort|segment|bucket|target/.test(text)) addTechnicalLabel(technicalLabels, "cohort rule");
+      if (/\b(?:kill switch)s?\b/.test(text)) addTechnicalLabel(technicalLabels, "kill switch");
+      if (/\b(?:default (?:on|off|state|value)|(?:enabled|disabled|on|off) by default|default_(?:on|off|enabled|state|value))\b/.test(text)) addTechnicalLabel(technicalLabels, "default state");
+      if (/\b(?:cohorts?|segments?|buckets?|targeting|target(?:ed)? (?:users?|groups?|percentages?))\b/.test(text)) addTechnicalLabel(technicalLabels, "cohort rule");
     }
 
     if (sourceCodeSurface && hasObservabilityEvidence(normalizedPath, patch)) {
       addTechnicalLabel(technicalLabels, "observability");
-      if (/telemetry|otel|opentelemetry/.test(text)) addTechnicalLabel(technicalLabels, "telemetry");
-      if (/prometheus|monitoring|metrics?|histogram|counter|gauge/.test(text)) addTechnicalLabel(technicalLabels, "monitoring");
-      if (/tracing?|trace(?: id)?|span(?: id)?|opentelemetry|otel/.test(text)) {
+      if (/\b(?:telemetry|otel|opentelemetry)s?\b/.test(text)) addTechnicalLabel(technicalLabels, "telemetry");
+      if (/\b(prometheus|monitoring|statsd|histogram|metrics?[_ ](?:registry|exporter|client|endpoint))\b|\b(?:counter|gauge)\(/.test(text)) addTechnicalLabel(technicalLabels, "monitoring");
+      if (/\b(tracing|tracer|trace[_ ]id|span[_ ]id|start_span|opentelemetry|otel)\b/.test(text)) {
         addTechnicalLabel(technicalLabels, "request tracing");
       }
     }
@@ -1682,26 +1965,29 @@ function deriveTechnicalLabels(filesWithContext) {
     }
 
     const performanceEligibleSurface = sourceCodeSurface && !matchesWorkflowFilePath(normalizedPath) && !autobotClassificationInfrastructure;
-    if (performanceEligibleSurface && hasPerformancePatchEvidence(patch)) {
+    if (performanceEligibleSurface && hasAddedLineMatch(rawPatch, THREAD_SAFETY_CONSTRUCT_PATTERN)) {
+      addTechnicalLabel(technicalLabels, "thread safety");
+    }
+    if (performanceEligibleSurface && (hasPerformancePatchEvidence(patch) || hasAddedLineMatch(rawPatch, LEAK_FIX_CONSTRUCT_PATTERN))) {
       if (hasHeapUsageEvidence(patch)) {
         addTechnicalLabel(technicalLabels, "heap usage");
-        if (/peak memory/.test(patch)) addTechnicalLabel(technicalLabels, "peak memory");
-        if (/buffer copy|buffer copies/.test(patch)) addTechnicalLabel(technicalLabels, "buffer copy");
+        if (/\b(?:peak memory)s?\b/.test(patch)) addTechnicalLabel(technicalLabels, "peak memory");
+        if (/\b(?:buffer copy|buffer copies)s?\b/.test(patch)) addTechnicalLabel(technicalLabels, "buffer copy");
       }
-      if (/\bleak\b|\bretain(?:ed|ing)?\b|\bretention\b/.test(patch)) {
+      if (/\bleak\b|\bretain(?:ed|ing)?\b|\bretention\b/.test(patch) || hasAddedLineMatch(rawPatch, LEAK_FIX_CONSTRUCT_PATTERN)) {
         addTechnicalLabel(technicalLabels, "leak risk");
         if (/\bretain(?:ed|ing)?\b|\bretention\b/.test(patch)) addTechnicalLabel(technicalLabels, "object retention");
-        if (/cache leak/.test(patch)) addTechnicalLabel(technicalLabels, "cache leak");
+        if (/\b(?:cache leak)s?\b/.test(patch)) addTechnicalLabel(technicalLabels, "cache leak");
       }
-      if (/latency|cold start|init time/.test(patch) || hasImportTimeEvidence(patch)) {
+      if (/\b(?:latency|cold start|init time)s?\b/.test(patch) || hasImportTimeEvidence(patch)) {
         addTechnicalLabel(technicalLabels, "latency");
-        if (/cold start/.test(patch)) addTechnicalLabel(technicalLabels, "cold start");
-        if (/init time/.test(patch)) addTechnicalLabel(technicalLabels, "init time");
+        if (/\b(?:cold start)s?\b/.test(patch)) addTechnicalLabel(technicalLabels, "cold start");
+        if (/\b(?:init time)s?\b/.test(patch)) addTechnicalLabel(technicalLabels, "init time");
         if (hasImportTimeEvidence(patch)) addTechnicalLabel(technicalLabels, "import time");
       }
-      if (/cache/.test(patch)) {
+      if (hasAddedLineMatch(rawPatch, CACHE_USE_CONSTRUCT_PATTERN)) {
         addTechnicalLabel(technicalLabels, "cache hit");
-        if (/cache key/.test(patch)) addTechnicalLabel(technicalLabels, "cache keys");
+        if (/\b(?:cache key)s?\b/.test(patch)) addTechnicalLabel(technicalLabels, "cache keys");
         if (/invalidat/.test(patch)) addTechnicalLabel(technicalLabels, "cache invalidation");
       }
     }
@@ -1716,6 +2002,10 @@ function patchLinesWithPrefix(patch, prefix) {
     .filter((line) => line.startsWith(prefix) && !line.startsWith(`${prefix}${prefix}${prefix}`));
 }
 
+function hasAddedLineMatch(rawPatch, pattern) {
+  return patchLinesWithPrefix(rawPatch, "+").some((line) => pattern.test(stripDiffLinePrefix(line)));
+}
+
 function hasPatchLineMatch(file, prefix, pattern) {
   return patchLinesWithPrefix(file.patch, prefix).some((line) => pattern.test(line.toLowerCase()));
 }
@@ -1726,8 +2016,32 @@ function isDestructiveFileChange(file) {
   const patch = changedPatchBodyText(rawPatch);
   return ["removed", "renamed"].includes(file.status)
     || hasBreakingChangeEvidence(normalizedPath, patch)
-    || hasPatchLineMatch(file, "-", /\b(remove|drop|delete|deprecat|disable|rename|migrate)\b/)
-    || isPublicPackageContractPath(normalizedPath) && Number(file.deletions || 0) > Number(file.additions || 0);
+    || isPublicPackageContractPath(normalizedPath) && removesPublicName(rawPatch);
+}
+
+const PUBLIC_DEFINITION_LINE_PATTERN = /^(?:async\s+def|def|class)\s+([a-z][a-z0-9_]*)\b|^\s*export\s+(?:default\s+)?(?:async\s+)?(?:function|class|const|let|var)\s+([a-z_$][\w$]*)/;
+
+const DEFINITION_LINE_PATTERN = /^\s*(?:export\s+(?:default\s+)?)?(?:async\s+)?(?:def|class|function)\s+([a-z_$][\w$]*)/;
+
+function addsDefinitions(rawPatch) {
+  const namesIn = (prefix) => new Set(patchLinesWithPrefix(rawPatch, prefix)
+    .map((line) => stripDiffLinePrefix(line).match(DEFINITION_LINE_PATTERN))
+    .filter(Boolean)
+    .map((match) => match[1]));
+  const removed = namesIn("-");
+  return [...namesIn("+")].some((name) => !removed.has(name));
+}
+
+function publicNamesInLines(lines) {
+  return new Set(lines
+    .map((line) => stripDiffLinePrefix(line).match(PUBLIC_DEFINITION_LINE_PATTERN))
+    .filter(Boolean)
+    .map((match) => match[1] || match[2]));
+}
+
+function removesPublicName(rawPatch) {
+  const added = publicNamesInLines(patchLinesWithPrefix(rawPatch, "+"));
+  return [...publicNamesInLines(patchLinesWithPrefix(rawPatch, "-"))].some((name) => !added.has(name));
 }
 
 function scoreEvidenceSampleFileForSummary(sampleFile) {
@@ -1884,22 +2198,6 @@ function ensureRequiredLabelFamily(labels, requiredLabel, preferredLabels = [], 
 
 function selectDeterministicLabels(orderedSignals, deterministicLabelSet, options = {}) {
   return selectDeterministicLabelsFromMeasurement(orderedSignals, deterministicLabelSet, options);
-}
-
-function buildLabelConfidenceMapFromRationaleLines(lines) {
-  const confidenceByLabel = {};
-  for (const line of lines || []) {
-    const match = String(line || "").match(/^([^:]+):[\s\S]*?Confidence\s+(high|medium|low)\./i);
-    if (!match) {
-      continue;
-    }
-    const label = String(match[1] || "").trim();
-    if (!label) {
-      continue;
-    }
-    confidenceByLabel[label] = String(match[2] || "").toLowerCase();
-  }
-  return confidenceByLabel;
 }
 
 function buildTechnicalChildrenIndex() {
@@ -2189,6 +2487,7 @@ function buildDeterministicEvidence(filesWithContext, context) {
   const securitySecretFiles = [];
   const codeqlSecurityReductionFiles = [];
   const vulnerabilityFiles = [];
+  const vulnerabilityFixPatternFiles = [];
   const complianceFiles = [];
   const hardeningFiles = [];
   const penTestFiles = [];
@@ -2217,6 +2516,7 @@ function buildDeterministicEvidence(filesWithContext, context) {
   const publicAddedFiles = [];
   const behavioralAdditionFiles = [];
   const securityContextText = String(context.securityContextText || "").toLowerCase();
+  const prSecurityIntent = Boolean(context.titleSignals?.security) || hasSecurityIntentText(securityContextText);
 
   for (const file of filesWithContext) {
     const normalizedPath = String(file.filename || "").toLowerCase();
@@ -2283,13 +2583,25 @@ function buildDeterministicEvidence(filesWithContext, context) {
       normalizedPath,
       patch,
       rawPatch,
-      securityContextText
+      securityContextText,
+      dependencyAdvisories: context.dependencyAdvisories
     }) && !dependencyVulnerabilityRemediationFiles.includes(file.filename)) {
       dependencyVulnerabilityRemediationFiles.push(file.filename);
     }
 
     if (hasCodeqlSecurityAlertReductionEvidence(normalizedPath, rawPatch)) {
       codeqlSecurityReductionFiles.push(file.filename);
+    }
+
+    if (
+      prSecurityIntent
+      && !isDocumentationPath(normalizedPath)
+      && !isTestPath(normalizedPath)
+      && !autobotClassificationInfrastructure
+      && !isDependencyLockfilePath(normalizedPath)
+      && hasVulnerabilityFixPatchEvidence(patch)
+    ) {
+      vulnerabilityFixPatternFiles.push(file.filename);
     }
 
     if (categories.has("docker")) {
@@ -2474,6 +2786,7 @@ function buildDeterministicEvidence(filesWithContext, context) {
   addEvidenceItem(evidenceMap, "security-auth-change", { occurrenceCount: securityAuthFiles.length, scope: "repo", confidence: "corroborated", sampleFiles: securityAuthFiles });
   addEvidenceItem(evidenceMap, "security-secret-handling", { occurrenceCount: securitySecretFiles.length, scope: "repo", confidence: "corroborated", sampleFiles: securitySecretFiles });
   addEvidenceItem(evidenceMap, "security-vulnerability", { occurrenceCount: vulnerabilityFiles.length, scope: "repo", confidence: "corroborated", sampleFiles: vulnerabilityFiles });
+  addEvidenceItem(evidenceMap, "security-vulnerability-fix-pattern", { occurrenceCount: vulnerabilityFixPatternFiles.length, scope: "subsystem", confidence: "corroborated", sampleFiles: vulnerabilityFixPatternFiles });
   addEvidenceItem(evidenceMap, "security-compliance", { occurrenceCount: complianceFiles.length, scope: "repo", confidence: "corroborated", sampleFiles: complianceFiles });
   addEvidenceItem(evidenceMap, "security-hardening", { occurrenceCount: hardeningFiles.length, scope: "repo", confidence: "corroborated", sampleFiles: hardeningFiles });
   addEvidenceItem(evidenceMap, "security-pen-test", { occurrenceCount: penTestFiles.length, scope: "repo", confidence: "corroborated", sampleFiles: penTestFiles });
@@ -2579,6 +2892,9 @@ function analyzePullRequestSnapshotData(snapshot) {
       patch: file.patch,
       rawPatchAvailable: Boolean(file.rawPatchAvailable)
     };
+    if (file.headContent !== undefined) {
+      fileWithContext.headContent = file.headContent;
+    }
     fileWithContext.score = scoreFile(fileWithContext);
     fileWithContext.categories = classifyFile(fileWithContext);
     fileWithContext.signals = deriveSignals(fileWithContext);
@@ -2588,8 +2904,10 @@ function analyzePullRequestSnapshotData(snapshot) {
   const totalDeletions = Number(snapshot.totals.deletions || 0);
   const totalChanges = Number(snapshot.totals.totalChanges || 0);
   const prSignalText = `${snapshot.pullRequest.title}`.toLowerCase();
-  const securityContextText = `${snapshot.pullRequest.title}\n${snapshot.pullRequest.body || ""}`.toLowerCase();
-  const titleSignals = deriveTitleSignals(prSignalText);
+  const securityContextText = `${snapshot.pullRequest.title}\n${ownDescriptionText(snapshot.pullRequest.body)}`.toLowerCase();
+  const titleSignals = deriveTitleSignals(prSignalText, `${snapshot.pullRequest.body || ""}`.toLowerCase());
+  const prSecurityIntent = titleSignals.security || hasSecurityIntentText(securityContextText);
+  const prNamesSecurityAdvisory = SECURITY_ADVISORY_ID_PATTERN.test(securityContextText);
   const categoryCounts = new Map();
   const directoryScores = new Map();
   const signalSet = new Set();
@@ -2622,7 +2940,14 @@ function analyzePullRequestSnapshotData(snapshot) {
   if (structuralPublicBreakingSignal) {
     signalSet.add("breaking-change");
   }
-  const hasDirectSecurityEvidence = filesWithContext.some((file) => {
+  const protectiveSecurityChange = filesWithContext.some((file) => {
+    const normalizedPath = String(file.filename || "").toLowerCase();
+    return isSourceCodePath(normalizedPath)
+      && !isAutobotClassificationInfrastructure(normalizedPath)
+      && !isDependencyLockfilePath(normalizedPath)
+      && hasProtectiveSecurityChange(String(file.patch || "").toLowerCase());
+  });
+  const hasDirectSecurityEvidence = protectiveSecurityChange || filesWithContext.some((file) => {
     const normalizedPath = String(file.filename || "").toLowerCase();
     if (
       isDocumentationPath(normalizedPath)
@@ -2634,20 +2959,27 @@ function analyzePullRequestSnapshotData(snapshot) {
     const rawPatch = String(file.patch || "").toLowerCase();
     const patch = changedPatchBodyText(rawPatch);
     return hasSecurityEvidence(normalizedPath, patch)
+      || (prSecurityIntent && !isDependencyLockfilePath(normalizedPath) && hasVulnerabilityFixPatchEvidence(patch))
       || hasCodeqlSecurityAlertReductionEvidence(normalizedPath, rawPatch)
-      || (!isDependencyLockfilePath(normalizedPath) && hasDependencyVulnerabilityRemediationEvidence({
+      || ((!isDependencyLockfilePath(normalizedPath) || prNamesSecurityAdvisory) && hasDependencyVulnerabilityRemediationEvidence({
         normalizedPath,
         patch,
         rawPatch,
-        securityContextText
+        securityContextText,
+        dependencyAdvisories: snapshot.dependencyAdvisories
       }));
   });
-  if (titleSignals.security && hasDirectSecurityEvidence) {
+  const advisoryFindingCount = (snapshot.dependencyAdvisories?.remediated || []).length
+    + (snapshot.dependencyAdvisories?.introduced || []).length;
+  if (prSecurityIntent && hasDirectSecurityEvidence) {
     signalSet.add("security");
   }
 
   const technicalSignalSet = new Set(deriveTechnicalLabels(filesWithContext));
   if (hasDirectSecurityEvidence && hasVulnerabilityEvidence(securityContextText, true)) {
+    technicalSignalSet.add("vulnerability");
+  }
+  if (snapshot.dependencyAdvisories?.status === "checked" && advisoryFindingCount > 0) {
     technicalSignalSet.add("vulnerability");
   }
   if (hasDirectSecurityEvidence && hasComplianceEvidence(securityContextText, true)) {
@@ -2682,8 +3014,6 @@ function analyzePullRequestSnapshotData(snapshot) {
   const maintenanceOnlyEligible = filesWithContext.length > 0
     && [...categoryCounts.keys()].every((category) => MAINTENANCE_ONLY_CATEGORIES.has(category))
     && !AutobotLabelRegistry.RELEASE_CRITICAL_LABELS.some((label) => signalSet.has(label));
-  const testSurfaceSupported = Boolean(categoryCounts.get("test")) || hasWorkflowTestExecutionEvidence(filesWithContext);
-  const actionPinOnlyChange = isActionPinOnlyChange(filesWithContext);
   const hasTokenSecurityEvidence = filesWithContext.some((file) => {
     const normalizedPath = String(file.filename || "").toLowerCase();
     if (!hasSecurityPathEvidence(normalizedPath) || isAutobotClassificationInfrastructure(normalizedPath)) {
@@ -2708,6 +3038,7 @@ function analyzePullRequestSnapshotData(snapshot) {
     capabilityExpansionSignal,
     hasBehavioralSurfaceChange,
     securityContextText,
+    dependencyAdvisories: snapshot.dependencyAdvisories,
     structuralPublicBreakingSignal,
     titleSignals,
     totalAdditions,
@@ -2731,6 +3062,7 @@ function analyzePullRequestSnapshotData(snapshot) {
   });
   const primaryScorerLabels = applyPrLabelPolicy(scoring.primaryLabels.map((entry) => entry.label), prLabelPolicy);
 
+  const testSurfaceSupported = Boolean(categoryCounts.get("test")) || hasWorkflowTestExecutionEvidence(filesWithContext);
   const deterministicLabelSet = new Set();
   for (const signal of cemFilteredOrderedSignals) {
     deterministicLabelSet.add(signal);
@@ -2962,8 +3294,6 @@ function analyzePullRequestSnapshotData(snapshot) {
     hardSignals: scoring.semver.hardSignals,
     labelScores: technicalLabelScores
   };
-  let labelRationaleLines = buildLabelRationaleLines(deterministicLabels, rationaleContext);
-  let confidenceByLabel = buildLabelConfidenceMapFromRationaleLines(labelRationaleLines);
   const computeEvidenceStrength = (label) => {
     const normalizedLabel = AutobotLabelRegistry.normalizeLabelName(label);
     const scoreEntry = technicalLabelScores[normalizedLabel];
@@ -2979,7 +3309,7 @@ function analyzePullRequestSnapshotData(snapshot) {
     const hardSignalCorrelation = directEvidence.some((item) => scoring.semver.hardSignals.includes(item.ruleId)) ? 0.3 : 0;
     return scorerStrength * 0.4 + evidenceStrength * 0.3 + supportStrength * 0.2 + maintenanceStrength + hardSignalCorrelation;
   };
-  const canRetainLowConfidenceLabel = (label) => {
+  const canRetainWeaklySupportedLabel = (label) => {
     const normalizedLabel = AutobotLabelRegistry.normalizeLabelName(label);
     if (
       AutobotLabelRegistry.matchesExpectedLabel(normalizedLabel, "test")
@@ -3005,37 +3335,15 @@ function analyzePullRequestSnapshotData(snapshot) {
     }
     return scoring.semver.hardSignals.length > 0 && AutobotLabelRegistry.isReleaseRelevantLabel(normalizedLabel);
   };
-  deterministicLabels = deterministicLabels.filter((label) => {
-    const confidence = confidenceByLabel[label];
-    if (!confidence) {
-      return false;
-    }
-    if (confidence !== LOW_CONFIDENCE_LABEL) {
-      return true;
-    }
-    return canRetainLowConfidenceLabel(label);
-  });
+  const keepsLabel = (label) => !isWeaklySupportedLabel(label, rationaleContext) || canRetainWeaklySupportedLabel(label);
+  deterministicLabels = deterministicLabels.filter(keepsLabel);
   if (deterministicLabels.length === 0) {
-    const nonLowFallbackCandidates = mergeRankedLabels(
+    const supportedFallbackCandidates = mergeRankedLabels(
       scorerEmittedLabels,
       mergeRankedLabels(scorerRetainedLabels, rawDeterministicLabels, prCollectionLimit),
       prCollectionLimit
-    ).filter((label) => {
-      const confidenceMap = buildLabelConfidenceMapFromRationaleLines(
-        buildLabelRationaleLines([label], rationaleContext)
-      );
-      const confidence = confidenceMap[label];
-      if (!confidence) {
-        return false;
-      }
-      if (confidence !== LOW_CONFIDENCE_LABEL) {
-        return true;
-      }
-      return canRetainLowConfidenceLabel(label);
-    });
-    deterministicLabels = applyPrLabelPolicy(nonLowFallbackCandidates, prLabelPolicy);
-    labelRationaleLines = buildLabelRationaleLines(deterministicLabels, rationaleContext);
-    confidenceByLabel = buildLabelConfidenceMapFromRationaleLines(labelRationaleLines);
+    ).filter(keepsLabel);
+    deterministicLabels = applyPrLabelPolicy(supportedFallbackCandidates, prLabelPolicy);
   }
 
   const prePrecisionDeterministicLabels = [...deterministicLabels];
@@ -3101,7 +3409,9 @@ function analyzePullRequestSnapshotData(snapshot) {
     deterministicLabels = ensureRequiredLabelFamily(
       deterministicLabels,
       "security",
-      ["auth", "token", "vulnerability", "hardening", "compliance", "policy"],
+      protectiveSecurityChange
+        ? ["hardening", "vulnerability", "auth", "token", "compliance", "policy"]
+        : ["auth", "token", "vulnerability", "hardening", "compliance", "policy"],
       prLabelPolicy
     );
   }
@@ -3191,10 +3501,17 @@ function analyzePullRequestSnapshotData(snapshot) {
       || hardSemverSignalSet.has("additive-database-change")
       || hardSemverSignalSet.has("explicit-migration-marker")
     ) {
+      const hasMigrationEvidence = signalSet.has("migration")
+        || hardSemverSignalSet.has("destructive-database-change")
+        || hardSemverSignalSet.has("explicit-migration-marker");
+      const migrationFamilyLabels = ["migration file", "destructive migration", "additive migration", "column drop", "column add"];
+      const derivedQueryLabels = ["write query", "read query"].filter((label) => technicalSignalSet.has(label));
       nextLabels = ensureRequiredLabelFamily(
         nextLabels,
         "database",
-        ["migration file", "destructive migration", "additive migration", "column drop", "column add", "write query", "read query", "database"],
+        hasMigrationEvidence
+          ? [...migrationFamilyLabels, "write query", "read query", "database"]
+          : [...derivedQueryLabels, "query", ...migrationFamilyLabels, "database"],
         prLabelPolicy
       );
     }
@@ -3231,6 +3548,7 @@ function analyzePullRequestSnapshotData(snapshot) {
   };
   const autobotInfrastructureOnly = filesWithContext.length > 0
     && filesWithContext.every((file) => isAutobotClassificationInfrastructure(String(file.filename || "").toLowerCase()));
+  const toolingOnly = isToolingOnlyChange(filesWithContext);
   const candidateLabels = applyPrLabelPolicy(
     mergeRankedLabels(
       scorerRetainedLabels,
@@ -3269,8 +3587,10 @@ function analyzePullRequestSnapshotData(snapshot) {
     }));
     const hasStrongLabels = evidenceStrengths.some((entry) => entry.strength >= 0.03);
     if (hasStrongLabels) {
+      const isProtectedSecurityLabel = (label) => hasDirectSecurityEvidence
+        && AutobotLabelRegistry.matchesExpectedLabel(AutobotLabelRegistry.normalizeLabelName(label), "security");
       const filteredLabels = evidenceStrengths
-        .filter((entry) => entry.strength >= 0.03)
+        .filter((entry) => entry.strength >= 0.03 || isProtectedSecurityLabel(entry.label))
         .sort((left, right) => right.strength - left.strength)
         .map((entry) => entry.label);
       if (filteredLabels.length > 0) {
@@ -3317,11 +3637,12 @@ function analyzePullRequestSnapshotData(snapshot) {
     );
   }
 
+  const actionPinOnlyChange = isActionPinOnlyChange(filesWithContext);
   if (maintenanceLikeOperationalSurface) {
     const maintenanceNoiseLabels = new Set(["unit test", "smoke test", "task runner"]);
     deterministicLabels = deterministicLabels.filter((label) => {
       const normalizedLabel = AutobotLabelRegistry.normalizeLabelName(label);
-      if (actionPinOnlyChange && normalizedLabel === "action pin") {
+      if (normalizedLabel === "action pin" && actionPinOnlyChange) {
         return true;
       }
       if (PR_PIPELINE_CLUTTER_LABELS.has(normalizedLabel) || maintenanceNoiseLabels.has(normalizedLabel)) {
@@ -3382,10 +3703,71 @@ function analyzePullRequestSnapshotData(snapshot) {
     deterministicLabels = sortLabels([...parentSet]);
   }
 
-  const releaseRelevant = !autobotInfrastructureOnly
-    && AutobotLabelRegistry.hasReleaseRelevantLabel(deterministicLabels);
+  if (
+    hasDirectSecurityEvidence
+    && !autobotInfrastructureOnly
+    && !deterministicLabels.some((label) => AutobotLabelRegistry.matchesExpectedLabel(label, "security"))
+  ) {
+    deterministicLabels = sortLabels([...deterministicLabels, "security"]);
+    rationaleContext.fallbackReasons = {
+      ...rationaleContext.fallbackReasons,
+      security: protectiveSecurityChange
+        ? "the source adds a protective check such as a constant-time comparison, an integrity check or input escaping"
+        : "the diff carries direct security evidence"
+    };
+  }
 
-  labelRationaleLines = buildLabelRationaleLines(deterministicLabels, rationaleContext);
+  const releaseImpact = resolveReleaseImpact({
+    title: snapshot.pullRequest.title,
+    body: snapshot.pullRequest.body,
+    headRef: snapshot.pullRequest.headRef,
+    commits: snapshot.commits,
+    files: filesWithContext,
+    titleSignals,
+    changesTests: Boolean(categoryCounts.get("test")),
+    uiCapabilityFiles: filesWithContext
+      .filter((file) => {
+        const normalizedPath = String(file.filename || "").toLowerCase();
+        return matchesUiPath(normalizedPath)
+          && !isTestPath(normalizedPath)
+          && !isDocumentationPath(normalizedPath)
+          && addsDefinitions(String(file.patch || "").toLowerCase());
+      })
+      .map((file) => file.filename),
+    shipsBehavior: hasBehavioralSurfaceChange && !maintenanceOnlyEligible && !autobotInfrastructureOnly,
+    structuralReleaseRelevant: !toolingOnly && AutobotLabelRegistry.hasReleaseRelevantLabel(deterministicLabels),
+    structuralSemver: scoring.semver
+  });
+  const fallbackLabel = releaseImpact.label && !deterministicLabels.includes(releaseImpact.label)
+    ? releaseImpact.label
+    : releaseImpact.kindDecision !== "none" && !AutobotLabelRegistry.hasReleaseRelevantLabel(deterministicLabels)
+      ? BEHAVIOR_CHANGE_FALLBACK_LABEL
+      : "";
+  if (fallbackLabel) {
+    deterministicLabels = sortLabels([...deterministicLabels, fallbackLabel]);
+    rationaleContext.fallbackReasons = {
+      ...rationaleContext.fallbackReasons,
+      [fallbackLabel]: `the release impact is ${releaseImpact.kind}, from the evidence listed under Decision`
+    };
+  }
+
+  const devOnlyDependencyMaintenance = filesWithContext.every((file) => {
+    const fileCategories = [...new Set(file.categories || [])];
+    return fileCategories.length > 0 && fileCategories.every((category) => MAINTENANCE_ONLY_CATEGORIES.has(category));
+  })
+    && isDevOnlyDependencyChange(filesWithContext, DEV_DEPENDENCY_TITLE_PATTERN.test(prSignalText))
+    && !AutobotLabelRegistry.hasReleaseRelevantLabel(
+      deterministicLabels.filter((label) => !AutobotLabelRegistry.matchesExpectedLabel(label, "dependencies"))
+    );
+  const releaseRelevant = !autobotInfrastructureOnly
+    && !devOnlyDependencyMaintenance
+    && !toolingOnly
+    && AutobotLabelRegistry.hasReleaseRelevantLabel(deterministicLabels);
+  const semver = devOnlyDependencyMaintenance || toolingOnly || (!releaseRelevant && !releaseImpact.semver.hardRule)
+    ? { ...releaseImpact.semver, decision: "none" }
+    : releaseImpact.semver;
+
+  const labelRationaleLines = buildLabelRationaleLines(deterministicLabels, rationaleContext);
 
   const deterministicSummary = buildPrDeterministicSummary({
     behavioralSurfaceAdditions,
@@ -3399,8 +3781,10 @@ function analyzePullRequestSnapshotData(snapshot) {
     maintenanceCategoriesList,
     maintenanceOnlyEligible,
     publicContractMoves,
+    releaseImpactLines: describeReleaseImpact(releaseImpact),
+    weaklySupportedLabels: deterministicLabels.filter((label) => isWeaklySupportedLabel(label, rationaleContext)),
     releaseRelevant,
-    scoring,
+    scoring: { ...scoring, semver },
     structuralPublicBreakingSignal,
     topDirectories,
     topEvidenceItems,
@@ -3410,7 +3794,7 @@ function analyzePullRequestSnapshotData(snapshot) {
   });
   const evidenceScaffold = [
     "PR EVIDENCE",
-    `Scored semver decision: ${scoring.semver.decision}`,
+    `Scored semver decision: ${semver.decision}`,
     `Final emitted technical labels: ${deterministicLabels.join(", ") || "(none)"}`,
     `Held back context labels: ${consideredButNotEmittedLabels.join(", ") || "(none)"}`,
     `General label replacements: ${Object.keys(replacementPlanOutput).length}`,
@@ -3440,11 +3824,20 @@ function analyzePullRequestSnapshotData(snapshot) {
     deterministic_category_scores_json: JSON.stringify(scoring.categoryScores),
     deterministic_impact_scores_json: JSON.stringify(scoring.impactScores),
     deterministic_label_scores_json: JSON.stringify(technicalLabelScores),
-    deterministic_semver_json: JSON.stringify(scoring.semver),
-    deterministic_semver_decision: String(scoring.semver.decision),
-    deterministic_summary: deterministicSummary,
+    deterministic_semver_json: JSON.stringify(semver),
+    deterministic_semver_decision: String(semver.decision),
+    deterministic_summary: appendAdvisorySummary(deterministicSummary, snapshot.dependencyAdvisories),
+    dependency_advisories_json: JSON.stringify(snapshot.dependencyAdvisories || { status: "none" }),
     evidence_chars: String(evidenceScaffold.length)
   };
+}
+
+function appendAdvisorySummary(summary, dependencyAdvisories) {
+  const lines = describeDependencyAdvisories(dependencyAdvisories);
+  if (lines.length === 0) {
+    return summary;
+  }
+  return `${summary}\n\nDependency advisories:\n${lines.map((line) => `- ${line}`).join("\n")}`;
 }
 
 function analyzePullRequestSnapshot(input = {}) {

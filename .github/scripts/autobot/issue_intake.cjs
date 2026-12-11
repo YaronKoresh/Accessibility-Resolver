@@ -1,8 +1,16 @@
 const { scoreDeterministicEvidence } = require("./measurement/scorer.cjs");
 const { applyLabelWordBudget } = require("./measurement/label_selection.cjs");
 const { AutobotLabelRegistry } = require("./labels/registry.cjs");
+const { hasAffirmedVulnerabilityTerm } = require("./vulnerability_terms.cjs");
 
 const MAX_LABEL_WORDS = 2;
+const BUG_TITLE_PATTERN = /\b(bugs?|crash(?:es|ed|ing)?|errors?|fail(?:s|ed|ing|ures?)|broken|regressions?|freez(?:e|es|ing)|froze|hang(?:s|ing)?|stuck|unresponsive|(?:does ?n[o']?t|doesn't|not) work(?:ing)?|incorrect(?:ly)?|wrong)\b/;
+const NEGATED_BUG_PATTERN = /\b(?:not|isn'?t|is not|no|never)\s+(?:an?\s+)?(?:bugs?|regressions?|defects?)\b/;
+const TRACEBACK_PATTERN = /\btraceback \(most recent call last\)/;
+const CRASH_PATTERN = /\bcrash(?:es|ed|ing)?\b/;
+const FEATURE_REQUEST_PATTERN = /\b(feature request|enhancement|please (?:add|support|allow|make|let|include|provide|implement|consider)|it would be (?:great|nice|useful|helpful|good|awesome)|(?:would|i'?d) (?:love|like) (?:to (?:have|see|be able)|a|an|the|support)|i wish|could you (?:add|support|make|allow)|can you (?:add|support|make|allow)|add support for|should be able to|is there a way to|it would help)\b/;
+const BEHAVIOR_REQUEST_FALLBACK_LABEL = "runtime";
+const SECURITY_REPORT_FALLBACK_LABEL = "vulnerability";
 
 class AutobotIssueClassifier {
   static ISSUE_RELEASE_RELEVANT_LABELS = new Set([...AutobotLabelRegistry.RELEASE_CRITICAL_LABELS]);
@@ -78,109 +86,109 @@ class AutobotIssueClassifier {
     const labels = [];
     const text = normalized.text;
 
-    if (/readme/.test(text)) {
+    if (/\b(?:readme)s?\b/.test(text)) {
       AutobotIssueClassifier.pushUnique(labels, "readme");
     }
     if (/docs?\/reference|openapi|swagger|api docs|reference docs/.test(text)) {
       AutobotIssueClassifier.pushUnique(labels, "api doc");
     }
-    if (/architecture|module map|data flow/.test(text)) {
+    if (/\b(?:architecture|module map|data flow)s?\b/.test(text)) {
       AutobotIssueClassifier.pushUnique(labels, "architecture doc");
     }
-    if (/install|getting started|quickstart/.test(text)) {
+    if (/\b(?:install|getting started|quickstart)s?\b/.test(text)) {
       AutobotIssueClassifier.pushUnique(labels, "install guide");
-      if (/quickstart|getting started/.test(text)) {
+      if (/\b(?:quickstart|getting started)s?\b/.test(text)) {
         AutobotIssueClassifier.pushUnique(labels, "quickstart");
       }
     }
-    if (/troubleshoot|troubleshooting|faq/.test(text)) {
+    if (/\b(?:troubleshoot|troubleshooting|faq)s?\b/.test(text)) {
       AutobotIssueClassifier.pushUnique(labels, "troubleshoot guide");
-      if (/faq/.test(text)) {
+      if (/\b(?:faq)s?\b/.test(text)) {
         AutobotIssueClassifier.pushUnique(labels, "faq");
       }
     }
-    if (/pyproject/.test(text)) {
+    if (/\b(?:pyproject)s?\b/.test(text)) {
       AutobotIssueClassifier.pushUnique(labels, "pyproject");
     }
     if (/package-lock|poetry\.lock|pnpm-lock|yarn\.lock|lockfile/.test(text)) {
       AutobotIssueClassifier.pushUnique(labels, "lockfile");
     }
-    if (/codeowners/.test(text)) {
+    if (/\b(?:codeowners)s?\b/.test(text)) {
       AutobotIssueClassifier.pushUnique(labels, "codeowners");
     }
-    if (/issue form|issue template/.test(text)) {
+    if (/\b(?:issue form|issue template)s?\b/.test(text)) {
       AutobotIssueClassifier.pushUnique(labels, "issue form");
     }
-    if (/pull request template|pr template/.test(text)) {
+    if (/\b(?:pull request template|pr template)s?\b/.test(text)) {
       AutobotIssueClassifier.pushUnique(labels, "pull template");
     }
-    if (/dependabot/.test(text)) {
+    if (/\b(?:dependabot)s?\b/.test(text)) {
       AutobotIssueClassifier.pushUnique(labels, "dependabot");
     }
 
-    if (/workflow|github actions/.test(text)) {
+    if (/\b(?:workflow|github actions)s?\b/.test(text)) {
       AutobotIssueClassifier.pushUnique(labels, "github actions");
-      if (/matrix/.test(text)) {
+      if (/\b(?:matrix)s?\b/.test(text)) {
         AutobotIssueClassifier.pushUnique(labels, "matrix job");
       }
     }
-    if (/unit test/.test(text)) {
+    if (/\b(?:unit test)s?\b/.test(text)) {
       AutobotIssueClassifier.pushUnique(labels, "unit test");
     }
-    if (/integration test|scenario|regression/.test(text)) {
+    if (/\b(?:integration tests?|end-to-end tests?|e2e tests?|scenario tests?)\b/.test(text)) {
       AutobotIssueClassifier.pushUnique(labels, "integration test");
     }
 
-    if (/api|endpoint|route|router|handler/.test(text)) {
+    if (/\b(apis?|endpoints?|routes?|router|handlers?)\b/.test(text)) {
       AutobotIssueClassifier.pushUnique(labels, "route");
-      if (/path param|route param/.test(text)) {
+      if (/\b(?:path param|route param)s?\b/.test(text)) {
         AutobotIssueClassifier.pushUnique(labels, "route param");
       }
-      if (/query param|querystring|search param/.test(text)) {
+      if (/\b(?:query param|querystring|search param)s?\b/.test(text)) {
         AutobotIssueClassifier.pushUnique(labels, "query param");
       }
     }
-    if (/graphql/.test(text)) {
+    if (/\b(?:graphql)s?\b/.test(text)) {
       AutobotIssueClassifier.pushUnique(labels, "graphql");
-      if (/resolver/.test(text)) {
+      if (/\b(?:resolver)s?\b/.test(text)) {
         AutobotIssueClassifier.pushUnique(labels, "resolver");
       }
     }
-    if (/webhook/.test(text)) {
+    if (/\b(?:webhook)s?\b/.test(text)) {
       AutobotIssueClassifier.pushUnique(labels, "webhook");
     }
-    if (/request body|request payload|input schema/.test(text)) {
+    if (/\b(?:request body|request payload|input schema)s?\b/.test(text)) {
       AutobotIssueClassifier.pushUnique(labels, "request body");
     }
-    if (/response body|response payload|output schema/.test(text)) {
+    if (/\b(?:response body|response payload|output schema)s?\b/.test(text)) {
       AutobotIssueClassifier.pushUnique(labels, "response body");
     }
-    if (/validation|validator|pydantic/.test(text)) {
+    if (/\b(?:validation|validator|pydantic)s?\b/.test(text)) {
       AutobotIssueClassifier.pushUnique(labels, "body validation");
     }
-    if (/openapi|swagger/.test(text)) {
+    if (/\b(?:openapi|swagger)s?\b/.test(text)) {
       AutobotIssueClassifier.pushUnique(labels, "openapi spec");
     }
 
-    if (/jwt/.test(text)) {
+    if (/\b(?:jwt)s?\b/.test(text)) {
       AutobotIssueClassifier.pushUnique(labels, "jwt");
     }
-    if (/refresh token/.test(text)) {
+    if (/\b(?:refresh token)s?\b/.test(text)) {
       AutobotIssueClassifier.pushUnique(labels, "refresh token");
     }
-    if (/rbac|role-based|role mapping/.test(text)) {
+    if (/\b(?:rbac|role-based|role mapping)s?\b/.test(text)) {
       AutobotIssueClassifier.pushUnique(labels, "rbac");
     }
-    if (/oauth|scope/.test(text)) {
+    if (/\b(?:oauth|oauth2|(?:oauth|token|access) scopes?)\b/.test(text)) {
       AutobotIssueClassifier.pushUnique(labels, "oauth scope");
     }
-    if (/csrf/.test(text)) {
+    if (/\b(?:csrf)s?\b/.test(text)) {
       AutobotIssueClassifier.pushUnique(labels, "csrf");
     }
-    if (/authz|authorization/.test(text)) {
+    if (/\b(?:authz|authorization)s?\b/.test(text)) {
       AutobotIssueClassifier.pushUnique(labels, "authz");
     }
-    if (/\b(vulnerab\w*|advisory|cve-\d{4}-\d+|ghsa-[a-z0-9-]+|exploit(?:able)?|security advisory)\b/.test(text)) {
+    if (hasAffirmedVulnerabilityTerm(text)) {
       AutobotIssueClassifier.pushUnique(labels, "vulnerability");
     }
     if (/\b(compliance|soc ?2|pci(?:-dss)?|gdpr|hipaa|iso ?27001|nist|fedramp)\b/.test(text)
@@ -195,34 +203,34 @@ class AutobotIssueClassifier {
       AutobotIssueClassifier.pushUnique(labels, "pen-test");
     }
 
-    if (/migration|alembic/.test(text)) {
+    if (/\b(?:migration|alembic)s?\b/.test(text)) {
       AutobotIssueClassifier.pushUnique(labels, "migration file");
-      if (/destructive|drop column|drop table/.test(text)) {
+      if (/\b(?:destructive|drop column|drop table)s?\b/.test(text)) {
         AutobotIssueClassifier.pushUnique(labels, "destructive migration");
       }
-      if (/add column|add table|create table/.test(text)) {
+      if (/\b(?:add column|add table|create table)s?\b/.test(text)) {
         AutobotIssueClassifier.pushUnique(labels, "additive migration");
       }
     }
-    if (/json schema/.test(text)) {
+    if (/\b(?:json schema)s?\b/.test(text)) {
       AutobotIssueClassifier.pushUnique(labels, "json schema");
     }
-    if (/proto|protobuf/.test(text)) {
+    if (/\b(?:proto|protobuf)s?\b/.test(text)) {
       AutobotIssueClassifier.pushUnique(labels, "proto schema");
     }
-    if (/query|sql|database|postgres|mysql|sqlite/.test(text)) {
-      if (/select|read/.test(text)) {
+    if (/\b(?:query|sql|database|postgres|mysql|sqlite)s?\b/.test(text)) {
+      if (/\b(?:select|read)s?\b/.test(text)) {
         AutobotIssueClassifier.pushUnique(labels, "read query");
       }
-      if (/insert|update|delete|write|upsert/.test(text)) {
+      if (/\b(?:insert|update|delete|write|upsert)s?\b/.test(text)) {
         AutobotIssueClassifier.pushUnique(labels, "write query");
       }
     }
 
-    if (/python/.test(text)) {
+    if (/\b(?:python)s?\b/.test(text)) {
       AutobotIssueClassifier.pushUnique(labels, "python version");
     }
-    if (/windows/.test(text)) {
+    if (/\b(?:windows)s?\b/.test(text)) {
       AutobotIssueClassifier.pushUnique(labels, "windows");
       if (/path separator|\\\\|ntpath|posixpath|pathlib|normpath|realpath/.test(text)) {
         AutobotIssueClassifier.pushUnique(labels, "path separator");
@@ -232,19 +240,19 @@ class AutobotIssueClassifier {
         AutobotIssueClassifier.pushUnique(labels, "shell command");
       }
     }
-    if (/linux|ubuntu/.test(text)) {
+    if (/\b(?:linux|ubuntu)s?\b/.test(text)) {
       AutobotIssueClassifier.pushUnique(labels, "linux");
     }
-    if (/macos/.test(text)) {
+    if (/\b(?:macos)s?\b/.test(text)) {
       AutobotIssueClassifier.pushUnique(labels, "macos");
     }
-    if (/cuda|nvidia/.test(text)) {
+    if (/\b(?:cuda|nvidia)s?\b/.test(text)) {
       AutobotIssueClassifier.pushUnique(labels, "cuda");
     }
-    if (/env var|environment variable|getenv|dotenv/.test(text)) {
+    if (/\b(?:env var|environment variable|getenv|dotenv)s?\b/.test(text)) {
       AutobotIssueClassifier.pushUnique(labels, "env var");
     }
-    if (/filesystem|file system|path separator|filepath|pathlib|normpath|realpath/.test(text)) {
+    if (/\b(?:filesystem|file system|path separator|filepath|pathlib|normpath|realpath)s?\b/.test(text)) {
       AutobotIssueClassifier.pushUnique(labels, "filesystem");
       AutobotIssueClassifier.pushUnique(labels, "path normalization");
     }
@@ -252,13 +260,13 @@ class AutobotIssueClassifier {
       AutobotIssueClassifier.pushUnique(labels, "process");
       AutobotIssueClassifier.pushUnique(labels, "subprocess io");
     }
-    if (/memory|heap|buffer/.test(text)) {
+    if (/\b(?:memory|heap|buffer)s?\b/.test(text)) {
       AutobotIssueClassifier.pushUnique(labels, "heap usage");
     }
-    if (/cache/.test(text)) {
+    if (/\b(?:cache)s?\b/.test(text)) {
       AutobotIssueClassifier.pushUnique(labels, "cache hit");
     }
-    if (/latency|cold start|import time/.test(text)) {
+    if (/\b(?:latency|cold start|import time)s?\b/.test(text)) {
       AutobotIssueClassifier.pushUnique(labels, "latency");
     }
 
@@ -282,14 +290,16 @@ class AutobotIssueClassifier {
     const featureTemplate = AutobotIssueClassifier.hasAnyMarker(normalized.text, AutobotIssueClassifier.TEMPLATE_MARKERS.feature);
 
     const documentationSignal = documentationTemplate || /\b(docs?|documentation|readme)\b/.test(normalized.normalizedTitle);
-    const bugSignal = bugTemplate || /\b(bug|crash|error|failure|broken|regression)\b/.test(normalized.normalizedTitle);
-    const enhancementSignal = featureTemplate || /\b(feature request|enhancement)\b/.test(normalized.normalizedTitle);
+    const bugMention = BUG_TITLE_PATTERN.test(normalized.normalizedTitle) || TRACEBACK_PATTERN.test(normalized.normalizedBody);
+    const bugSignal = bugTemplate || (bugMention && !NEGATED_BUG_PATTERN.test(normalized.normalizedTitle));
+    const enhancementSignal = featureTemplate || FEATURE_REQUEST_PATTERN.test(normalized.text);
+    const securityReportSignal = hasAffirmedVulnerabilityTerm(normalized.text);
     const proposalSignal = /\b(proposal|rfc|request for comments|design proposal|roadmap|future work)\b/.test(normalized.normalizedTitle)
       || /\brequest for comments\b/.test(normalized.text);
     const improvementSignal = /\b(improvement|improve|streamline|simplify|quality of life|qol)\b/.test(normalized.normalizedTitle)
       || /\b(pain point|gap closure|quality of life)\b/.test(normalized.text);
     const runtimeSignal = /\b(runtime|windows|linux|macos|cuda|python)\b/.test(normalized.text);
-    const apiSignal = /\b(api|endpoint|webhook|request|response)\b/.test(normalized.text);
+    const apiSignal = /\b(apis?|endpoints?|webhooks?|http (?:request|response)s?|rest api)\b/.test(normalized.text);
 
     if (documentationTemplate) {
       AutobotIssueClassifier.pushUnique(evidenceSignals, "Structured documentation issue template fields are present.");
@@ -329,6 +339,21 @@ class AutobotIssueClassifier {
     }
     if (apiSignal && !AutobotIssueClassifier.hasLabelOrAncestor(technicalLabels, "api")) {
       AutobotIssueClassifier.pushUnique(fallbackTechnicalLabels, "route");
+    }
+    if (securityReportSignal && !AutobotIssueClassifier.hasLabelOrAncestor(technicalLabels, "security posture")) {
+      AutobotIssueClassifier.pushUnique(fallbackTechnicalLabels, SECURITY_REPORT_FALLBACK_LABEL);
+    }
+    if (
+      (enhancementSignal || proposalSignal || improvementSignal || bugSignal)
+      && !documentationSignal
+      && technicalLabels.length === 0
+      && fallbackTechnicalLabels.length === 0
+    ) {
+      AutobotIssueClassifier.pushUnique(fallbackTechnicalLabels, BEHAVIOR_REQUEST_FALLBACK_LABEL);
+    }
+    const crashSignal = CRASH_PATTERN.test(normalized.normalizedTitle) || TRACEBACK_PATTERN.test(normalized.normalizedBody);
+    if (bugSignal && crashSignal && !AutobotIssueClassifier.hasLabelOrAncestor(technicalLabels, "process")) {
+      AutobotIssueClassifier.pushUnique(fallbackTechnicalLabels, "process");
     }
 
     if (documentationSignal && /\bproblem|incorrect|missing|unclear|outdated\b/.test(normalized.text)) {
@@ -403,7 +428,6 @@ class AutobotIssueClassifier {
       deterministicSemver: deterministicScoring.semver,
       releaseRelevant: outputLabels.some((label) => AutobotLabelRegistry.isReleaseRelevantLabel(label))
         || deterministicLabels.some((label) => AutobotIssueClassifier.ISSUE_RELEASE_RELEVANT_LABELS.has(label))
-        || /\b(bug|regression|security|runtime|breaking|migration|database|schema|api|vulnerab\w*|hardening|compliance|pen[\s-]?test)\b/.test(normalized.text)
     };
   }
 }

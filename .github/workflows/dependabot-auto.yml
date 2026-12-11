@@ -3,20 +3,103 @@ name: Dependabot Automator
 on:
   pull_request:
     types: [opened, synchronize, reopened]
+  push:
+    branches: [main]
 
 permissions:
-  pull-requests: write
   contents: write
+  pull-requests: write
+
+concurrency:
+  group: dependabot-${{ github.event.pull_request.number || 'rebase-sweep' }}
+  cancel-in-progress: true
+
+env:
+  MIN_COMPAT_SCORE: 80
 
 jobs:
   auto-merge:
+    if: github.event_name == 'pull_request' && github.event.pull_request.user.login == 'dependabot[bot]'
     runs-on: ubuntu-latest
-    if: github.actor == 'dependabot[bot]'
     steps:
-      - name: Auto-Approve and Merge
+      - name: Fetch Dependabot metadata
+        id: meta
+        uses: dependabot/fetch-metadata@v3
+        with:
+          github-token: ${{ secrets.GITHUB_TOKEN }}
+          compat-lookup: true
+
+      - name: Check compatibility
+        id: gate
+        env:
+          UPDATE_TYPE: ${{ steps.meta.outputs.update-type }}
+          SCORE: ${{ steps.meta.outputs.compatibility-score }}
+          DEPS: ${{ steps.meta.outputs.dependency-names }}
+        run: |
+          SCORE="${SCORE:-0}"
+          echo "deps=$DEPS type=$UPDATE_TYPE score=$SCORE"
+          ok=false
+          case "$UPDATE_TYPE" in
+            version-update:semver-patch)
+              if [ "$SCORE" -eq 0 ] || [ "$SCORE" -ge "$MIN_COMPAT_SCORE" ]; then ok=true; fi ;;
+            version-update:semver-minor)
+              if [ "$SCORE" -ge "$MIN_COMPAT_SCORE" ]; then ok=true; fi ;;
+            *)
+              ok=false ;;
+          esac
+          echo "ok=$ok" >> "$GITHUB_OUTPUT"
+          echo "score=$SCORE" >> "$GITHUB_OUTPUT"
+
+      - name: Auto-approve and enable auto-merge
+        if: steps.gate.outputs.ok == 'true'
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+          PR_URL: ${{ github.event.pull_request.html_url }}
+          UPDATE_TYPE: ${{ steps.meta.outputs.update-type }}
+          SCORE: ${{ steps.gate.outputs.score }}
+        run: |
+          gh pr review "$PR_URL" --approve \
+            --body "✅ Automated approval: $UPDATE_TYPE, compatibility score $SCORE%."
+          gh pr merge "$PR_URL" --auto --merge
+
+      - name: Ask Dependabot to rebase if the PR is behind or has conflicts
+        if: steps.gate.outputs.ok == 'true'
         env:
           GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
           PR_URL: ${{ github.event.pull_request.html_url }}
         run: |
-          gh pr review "$PR_URL" --approve --body "✅ Automated approval for security update."
-          gh pr merge "$PR_URL" --auto --check
+          for i in 1 2 3 4 5; do
+            state=$(gh pr view "$PR_URL" --json mergeStateStatus -q .mergeStateStatus)
+            [ "$state" != "UNKNOWN" ] && break
+            sleep 5
+          done
+          echo "mergeStateStatus=$state"
+          if [ "$state" = "BEHIND" ] || [ "$state" = "DIRTY" ]; then
+            gh pr comment "$PR_URL" --body "@dependabot rebase"
+          fi
+
+      - name: Flag for manual review
+        if: steps.gate.outputs.ok != 'true'
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+          PR_URL: ${{ github.event.pull_request.html_url }}
+          UPDATE_TYPE: ${{ steps.meta.outputs.update-type }}
+          SCORE: ${{ steps.gate.outputs.score }}
+        run: |
+          echo "::notice::Not auto-merging ($UPDATE_TYPE, score $SCORE%). Manual review required."
+
+  rebase-sweep:
+    if: github.event_name == 'push'
+    runs-on: ubuntu-latest
+    steps:
+      - name: Ask Dependabot to rebase PRs that fell behind
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+        run: |
+          gh pr list --repo "$GITHUB_REPOSITORY" --author "app/dependabot" --state open \
+            --json number,mergeStateStatus,autoMergeRequest \
+            -q '.[] | select(.autoMergeRequest != null and .mergeStateStatus == "BEHIND") | .number' |
+          while read -r pr; do
+            echo "Requesting rebase for #$pr"
+            gh pr comment "$pr" --repo "$GITHUB_REPOSITORY" --body "@dependabot rebase"
+          done

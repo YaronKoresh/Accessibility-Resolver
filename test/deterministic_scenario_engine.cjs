@@ -96,6 +96,7 @@ function resolveScenarioConfig(key, defaults = {}) {
   return {
     count,
     key: normalizedKey,
+    requiredKinds: uniqueStrings(defaults.requiredKinds),
     seed
   };
 }
@@ -357,11 +358,23 @@ function applySmartLinkScenarioRealism(scenario, profile) {
   }
 }
 
-function selectScenarioFactoryEntries(random, entries, count) {
+function selectScenarioFactoryEntries(random, entries, count, requiredKinds = []) {
   const baseline = shuffle(random, entries.slice());
   const selected = baseline.slice(0, Math.min(count, baseline.length));
   while (selected.length < count) {
     selected.push(pickWeighted(random, entries));
+  }
+  const required = new Set(requiredKinds);
+  for (const kind of required) {
+    const producesKind = (candidate) => candidate.name === kind || kind.endsWith(`-${candidate.name}`);
+    const entry = entries.find(producesKind);
+    if (!entry || selected.some(producesKind)) {
+      continue;
+    }
+    const replaceAt = selected.findLastIndex((candidate) => ![...required].some((requiredKind) => candidate.name === requiredKind || requiredKind.endsWith(`-${candidate.name}`)));
+    if (replaceAt >= 0) {
+      selected[replaceAt] = entry;
+    }
   }
   return selected;
 }
@@ -404,7 +417,7 @@ function buildScenarioCases(key, config, defaultCount, factoryEntries) {
     count: clampInteger(config.count, defaultCount, 1, MAX_SCENARIO_COUNT)
   });
   const random = createSeededRandom(resolved.seed);
-  const selectedEntries = selectScenarioFactoryEntries(random, factoryEntries, resolved.count);
+  const selectedEntries = selectScenarioFactoryEntries(random, factoryEntries, resolved.count, resolved.requiredKinds);
   const scenarios = selectedEntries.map((entry, index) => attachScenarioRealism(
     withOptimalResult(entry.factory(random, index, resolved.seed)),
     random,
@@ -1305,7 +1318,7 @@ function createWorkflowAutomationSnapshot(random, index, seed) {
     expected: {
       forbiddenLabels: ["enhancement"],
       requiredLabels: ["test", "workflow"],
-      semverDecision: "patch"
+      semverDecision: "none"
     },
     input: {
       pullRequest: {
@@ -1584,7 +1597,7 @@ function createFixtureVocabularyTrapSnapshot(random, index, seed) {
     expected: {
       forbiddenLabels: ["api", "compatibility", "runtime", "security"],
       requiredLabels: ["test"],
-      semverDecision: "patch"
+      semverDecision: "none"
     },
     input: {
       pullRequest: {
@@ -1725,7 +1738,7 @@ function createAdversarialEmptyPayloadSnapshot(random, index, seed) {
     expected: {
       forbiddenLabels: ["api", "rest", "route", "enhancement", "breaking-change"],
       requiredAnyLabels: [["github", "workflow", "automation", "config", "tooling", "chore"]],
-      semverDecision: "patch"
+      semverDecision: "none"
     },
     input: {
       pullRequest: {
@@ -1770,7 +1783,7 @@ function createAdversarialCrossDomainFalsePositiveSnapshot(random, index, seed) 
     expected: {
       forbiddenLabels: ["api", "rest", "route", "route param", "query param", "graphql", "webhook"],
       requiredAnyLabels: [["github", "workflow", "automation"]],
-      semverDecision: "patch"
+      semverDecision: "none"
     },
     input: {
       pullRequest: {
@@ -1815,7 +1828,7 @@ function createAdversarialConflictingEvidenceSnapshot(random, index, seed) {
     expected: {
       forbiddenLabels: ["api", "rest", "route", "graphql", "webhook"],
       requiredAnyLabels: [["github", "workflow", "automation", "test"]],
-      semverDecision: "patch"
+      semverDecision: "none"
     },
     input: {
       pullRequest: {
@@ -1905,7 +1918,7 @@ function createAdversarialMaxBoundarySnapshot(random, index, seed) {
     expected: {
       forbiddenLabels: ["api", "rest", "route"],
       requiredAnyLabels: [["github", "workflow", "automation", "tooling"]],
-      semverDecision: "patch"
+      semverDecision: "none"
     },
     input: {
       pullRequest: {
@@ -1948,6 +1961,195 @@ function createAdversarialMaxBoundarySnapshot(random, index, seed) {
   };
 }
 
+function buildSourceFile(filename, lines, status = "modified") {
+  return {
+    filename,
+    status,
+    additions: lines.filter((line) => line.startsWith("+")).length,
+    deletions: lines.filter((line) => line.startsWith("-")).length,
+    patch: ["@@ -10,4 +10,6 @@", ...lines].join("\n"),
+    rawPatchAvailable: true
+  };
+}
+
+function buildChangelogFile(section, entry) {
+  const headContent = [
+    "# Changelog",
+    "",
+    "## [Unreleased]",
+    "",
+    `### ${section}`,
+    "",
+    "- Earlier entry.",
+    `- ${entry}`,
+    "",
+    "## [1.0.0] - 2026-01-01"
+  ].join("\n");
+  return {
+    filename: "CHANGELOG.md",
+    status: "modified",
+    additions: 1,
+    deletions: 0,
+    patch: ["@@ -5,4 +5,5 @@", " ", " - Earlier entry.", `+- ${entry}`, " ", " ## [1.0.0] - 2026-01-01"].join("\n"),
+    rawPatchAvailable: true,
+    headContent
+  };
+}
+
+const RELEASE_IMPACT_SCENARIO_SPECS = Object.freeze([
+  {
+    kind: "breaking-title-marker",
+    build: (token) => ({
+      title: `feat(${token})!: rename the ${token} entry point`,
+      files: [buildSourceFile(`src/repo/${token}/service.py`, [`+def open_${token}(path):`, "+    return load(path)"])]
+    }),
+    expected: { requiredLabels: ["breaking-change"], semverDecision: "major" }
+  },
+  {
+    kind: "breaking-commit-footer",
+    build: (token) => ({
+      title: `Rename the ${token} option`,
+      commits: [`fix(${token}): rename the option\n\nBREAKING CHANGE: callers must pass ${token}_limit.`],
+      files: [buildSourceFile(`src/repo/${token}/options.py`, [`+def limit_${token}(value):`, "+    return value"])]
+    }),
+    expected: { requiredLabels: ["breaking-change"], semverDecision: "major" }
+  },
+  {
+    kind: "perf-title",
+    build: (token) => ({
+      title: `perf(${token}): reuse the computed results`,
+      files: [buildSourceFile(`src/repo/${token}/results.py`, [`+def compute_${token}(data):`, "+    return compute(data)"])]
+    }),
+    expected: { requiredLabels: ["performance"], semverDecision: "patch" }
+  },
+  {
+    kind: "untyped-fix-recorded-in-commits-and-changelog",
+    build: (token) => ({
+      title: `Keep empty ${token} values in the result`,
+      commits: [`fix(${token}): keep empty values in the result`],
+      files: [
+        buildSourceFile(`src/repo/${token}/result.py`, ["-    values = [value for value in values if value]", "+    values = list(values)"]),
+        buildChangelogFile("Fixed", `Empty ${token} values are kept in the result.`)
+      ]
+    }),
+    expected: { requiredAnyLabels: [["bug"]], semverDecision: "patch" }
+  },
+  {
+    kind: "untyped-feature-recorded-in-changelog",
+    build: (token) => ({
+      title: `Select and change many ${token} rows together`,
+      files: [
+        buildSourceFile(`src/repo/ui/${token}_panel.py`, ["+    def select_rows(self, rows):", "+        self._selected = set(rows)"]),
+        buildChangelogFile("Added", `Several ${token} rows can be selected together.`)
+      ]
+    }),
+    expected: { requiredAnyLabels: [["enhancement"]], semverDecision: "minor" }
+  },
+  {
+    kind: "protective-security-without-wording",
+    build: (token) => ({
+      title: `fix(${token}): compare tokens in constant time`,
+      files: [buildSourceFile(`src/repo/${token}/session.py`, ["-    return token == expected", "+    return hmac.compare_digest(token, expected)"])]
+    }),
+    expected: { requiredAnyLabels: [["security", "hardening", "vulnerability", "auth"], ["bug"]], semverDecision: "patch" }
+  },
+  {
+    kind: "integrity-check-security",
+    build: (token) => ({
+      title: `fix(security): validate ${token} checksums`,
+      files: [buildSourceFile(`src/repo/extensions/${token}.py`, [
+        "+    digest = hashlib.sha256(data).hexdigest()",
+        "+    if digest != expected:",
+        `+        raise ExtensionError("checksum mismatch for ${token}")`
+      ])]
+    }),
+    expected: { requiredAnyLabels: [["security", "hardening", "vulnerability"], ["bug"]], semverDecision: "patch" }
+  },
+  {
+    kind: "memory-leak-fix",
+    build: (token) => ({
+      title: `fix(${token}): release buffers after each job`,
+      files: [buildSourceFile(`src/repo/${token}/worker.py`, ["+        self._buffers.clear()", "+        weakref.finalize(self, self._release)"])]
+    }),
+    expected: { requiredLabels: ["leak risk", "bug"], semverDecision: "patch" }
+  },
+  {
+    kind: "thread-race-fix",
+    build: (token) => ({
+      title: `fix(${token}): guard the job queue between threads`,
+      files: [buildSourceFile(`src/repo/${token}/jobs.py`, ["+        with self._lock:", "+            self._jobs.append(job)"])]
+    }),
+    expected: { requiredLabels: ["thread safety", "bug"], semverDecision: "patch" }
+  },
+  {
+    kind: "revert-without-public-removal",
+    build: (token) => ({
+      title: `Revert "fix(${token}): keep the margin"`,
+      files: [buildSourceFile(`src/repo/${token}.py`, [
+        "-    begin = max(token.offset, span[0] - margin)",
+        "-    end = min(limit, span[1] + margin)",
+        "-    # remove the margin",
+        "+    begin, end = span"
+      ])]
+    }),
+    expected: { forbiddenLabels: ["import path", "breaking-change"], requiredAnyLabels: [["runtime"]], semverDecision: "patch" }
+  },
+  {
+    kind: "generic-span-counter-words",
+    build: (token) => ({
+      title: `fix(${token}): keep the span of each part`,
+      files: [buildSourceFile(`src/repo/${token}/parts.py`, ["+    begin, end = span", "+    counter = 0", "+    for span in spans:"])]
+    }),
+    expected: { forbiddenLabels: ["request tracing", "observability", "monitoring"], requiredAnyLabels: [["bug"]], semverDecision: "patch" }
+  },
+  {
+    kind: "readme-production-wording",
+    build: (token) => ({
+      title: `docs: describe the ${token} install`,
+      files: [buildSourceFile("README.md", ["+## Install", `+Deploy ${token} to production with the installer.`])]
+    }),
+    expected: { forbiddenLabels: ["prod deploy", "deploy job"], semverDecision: "none" }
+  }
+]);
+
+function createReleaseImpactScenarioFactory(spec) {
+  return function createReleaseImpactSnapshot(random, index, seed) {
+    const token = pickNeutralWord(random);
+    const built = spec.build(token);
+    const files = built.files;
+    const additions = files.reduce((total, file) => total + file.additions, 0);
+    const deletions = files.reduce((total, file) => total + file.deletions, 0);
+    return {
+      expected: spec.expected,
+      input: {
+        pullRequest: {
+          number: 2600 + index,
+          title: built.title,
+          body: "",
+          headRef: `work/${token}-${index}`
+        },
+        ...(built.commits ? { commits: built.commits.map((message) => ({ message })) } : {}),
+        totals: {
+          filesChanged: files.length,
+          additions,
+          deletions,
+          totalChanges: additions + deletions
+        },
+        files
+      },
+      kind: spec.kind,
+      name: buildScenarioName("autobot", spec.kind, index, seed),
+      pipelineReleaseRelevant: spec.expected.semverDecision !== "none"
+    };
+  };
+}
+
+const RELEASE_IMPACT_SCENARIO_FACTORY_ENTRIES = RELEASE_IMPACT_SCENARIO_SPECS.map((spec) => ({
+  factory: createReleaseImpactScenarioFactory(spec),
+  name: spec.kind,
+  weight: 1
+}));
+
 const AUTOBOT_SCENARIO_FACTORY_ENTRIES = [
   { factory: createMaintenanceSnapshot, name: "maintenance", weight: 7 },
   { factory: createRuntimeDropSnapshot, name: "runtime-drop", weight: 2 },
@@ -1965,7 +2167,8 @@ const AUTOBOT_SCENARIO_FACTORY_ENTRIES = [
   { factory: createAdversarialEmptyPayloadSnapshot, name: "adversarial-empty-payload", weight: 2 },
   { factory: createAdversarialCrossDomainFalsePositiveSnapshot, name: "adversarial-cross-domain-fp", weight: 3 },
   { factory: createAdversarialConflictingEvidenceSnapshot, name: "adversarial-conflicting-evidence", weight: 2 },
-  { factory: createAdversarialMaxBoundarySnapshot, name: "adversarial-max-boundary", weight: 1 }
+  { factory: createAdversarialMaxBoundarySnapshot, name: "adversarial-max-boundary", weight: 1 },
+  ...RELEASE_IMPACT_SCENARIO_FACTORY_ENTRIES
 ];
 
 function buildAutobotScenarioCases(config = {}) {
@@ -2067,6 +2270,7 @@ async function executeAutobotPipelineScenario(scenario) {
     issueLabels: [],
     issueNumber,
     issueTitle: pullRequest.title,
+    pullCommits: scenario.input.commits || [],
     pullFiles: scenario.input.files,
     pullRequest,
     releases: [{ draft: false, id: 1, prerelease: false, tag_name: "v0.0.1" }],
@@ -3108,6 +3312,130 @@ function createUnifiedUntrustedForkScenario(random, index, seed) {
   };
 }
 
+const ISSUE_INTAKE_SCENARIO_SPECS = Object.freeze([
+  {
+    kind: "unified-issue-plain-feature-request",
+    build: (token) => ({ title: `Please add a ${token} export to the report`, body: `It would be great to export the ${token} list.` }),
+    expected: { issueLabelsInclude: ["runtime"] }
+  },
+  {
+    kind: "unified-issue-named-attack",
+    build: (token) => ({ title: `Remote code execution through a crafted ${token} file`, body: `Opening a crafted ${token} file runs arbitrary code.` }),
+    expected: { issueLabelsInclude: ["vulnerability"] }
+  },
+  {
+    kind: "unified-issue-defect-without-bug-word",
+    build: (token) => ({ title: `The ${token} export does not work after the update`, body: `The ${token} export freezes the window.` }),
+    expected: { issueLabelsInclude: ["runtime"] }
+  },
+  {
+    kind: "unified-issue-generic-words",
+    build: (token) => ({ title: `Feature request: a wider scope for the ${token} regression report`, body: `The ${token} rapid summary should list more items.` }),
+    expected: { issueLabelsExclude: ["oauth scope", "integration test", "route"], issueLabelsInclude: ["runtime"] }
+  }
+]);
+
+function createIssueIntakeScenarioFactory(spec) {
+  return function createIssueIntakeScenario(random, index, seed) {
+    const token = buildCodeIdentifier(random, 1);
+    const sourceNumber = 4650 + index;
+    const built = spec.build(token);
+    const sourceEntity = createSmartLinkEntity({
+      body: built.body,
+      kind: "issue",
+      number: sourceNumber,
+      repoFullName: "octo/repo",
+      title: built.title,
+      updatedAt: "2026-04-12T00:00:00Z"
+    });
+    const issueRecord = buildMockIssueRecordFromEntity(sourceEntity, { updated_at: "2026-04-12T00:00:00Z" });
+    return {
+      context: {
+        eventName: "issues",
+        issue: { number: sourceNumber },
+        payload: {
+          action: "opened",
+          issue: buildIssuePayloadFromRecord(issueRecord)
+        }
+      },
+      expected: {
+        autobotReady: true,
+        ...spec.expected
+      },
+      githubOptions: {
+        additionalIssues: [issueRecord],
+        issueAuthorAssociation: "CONTRIBUTOR",
+        issueBody: issueRecord.body,
+        issueNumber: sourceNumber,
+        issueState: issueRecord.state,
+        issueTitle: issueRecord.title,
+        issueUpdatedAt: "2026-04-12T00:00:00Z",
+        releases: [{ draft: false, id: 1, prerelease: false, tag_name: "v0.0.1" }]
+      },
+      issueNumber: sourceNumber,
+      kind: spec.kind,
+      name: buildScenarioName("unified", spec.kind, index, seed),
+      thresholdInput: 80
+    };
+  };
+}
+
+const ISSUE_INTAKE_SCENARIO_FACTORY_ENTRIES = ISSUE_INTAKE_SCENARIO_SPECS.map((spec) => ({
+  factory: createIssueIntakeScenarioFactory(spec),
+  name: spec.kind.replace(/^unified-/, ""),
+  weight: 1
+}));
+
+function createUnifiedReleaseImpactScenarioFactory(spec) {
+  const createSnapshot = createReleaseImpactScenarioFactory(spec);
+  return function createUnifiedReleaseImpactScenario(random, index, seed) {
+    const autobotScenario = withOptimalResult(createSnapshot(random, 600 + index, seed));
+    const input = autobotScenario.input;
+    const sourceNumber = input.pullRequest.number;
+    const sourceEntity = createSmartLinkEntity({
+      body: input.pullRequest.body,
+      branch: input.pullRequest.headRef,
+      changedFiles: input.files.map((file) => ({ filename: file.filename, status: file.status })),
+      kind: "pull_request",
+      number: sourceNumber,
+      repoFullName: "octo/repo",
+      title: input.pullRequest.title,
+      updatedAt: "2026-04-13T00:00:00Z"
+    });
+    const pullRequest = buildMockPullRequestRecordFromEntity(sourceEntity, {
+      body: input.pullRequest.body,
+      headRef: input.pullRequest.headRef,
+      title: input.pullRequest.title
+    });
+    return {
+      autobotScenario,
+      context: buildAutobotPipelineContext(pullRequest),
+      expected: {
+        autobotReady: true,
+        milestoneTitle: deriveExpectedPipelineMilestoneTitle(autobotScenario)
+      },
+      githubOptions: {
+        issueNumber: sourceNumber,
+        issueTitle: input.pullRequest.title,
+        pullCommits: input.commits || [],
+        pullFiles: input.files,
+        pullRequest,
+        releases: [{ draft: false, id: 1, prerelease: false, tag_name: "v0.0.1" }]
+      },
+      issueNumber: sourceNumber,
+      kind: `unified-pr-${spec.kind}`,
+      name: buildScenarioName("unified", `pr-${spec.kind}`, index, seed),
+      thresholdInput: 80
+    };
+  };
+}
+
+const UNIFIED_RELEASE_IMPACT_SCENARIO_FACTORY_ENTRIES = RELEASE_IMPACT_SCENARIO_SPECS.map((spec) => ({
+  factory: createUnifiedReleaseImpactScenarioFactory(spec),
+  name: `pr-${spec.kind}`,
+  weight: 1
+}));
+
 const UNIFIED_AUTOMATION_SCENARIO_FACTORY_ENTRIES = [
   { factory: createUnifiedPullRequestDirectiveScenario, name: "pr-directives", weight: 5 },
   { factory: createUnifiedIssueRelationshipScenario, name: "issue-relationships", weight: 4 },
@@ -3115,7 +3443,9 @@ const UNIFIED_AUTOMATION_SCENARIO_FACTORY_ENTRIES = [
   { factory: createUnifiedAlertScenario, name: "alert-routing", weight: 2 },
   { factory: createUnifiedSuppressedPullRequestScenario, name: "pr-suppressed", weight: 2 },
   { factory: createUnifiedReleaseFinalizeScenario, name: "release-finalize", weight: 2 },
-  { factory: createUnifiedUntrustedForkScenario, name: "pr-untrusted-fork", weight: 2 }
+  { factory: createUnifiedUntrustedForkScenario, name: "pr-untrusted-fork", weight: 2 },
+  ...ISSUE_INTAKE_SCENARIO_FACTORY_ENTRIES,
+  ...UNIFIED_RELEASE_IMPACT_SCENARIO_FACTORY_ENTRIES
 ];
 
 function buildUnifiedAutomationScenarioCases(config = {}) {
