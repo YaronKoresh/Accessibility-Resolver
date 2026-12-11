@@ -223,8 +223,8 @@ export const checkFocusAppearance = (
     passed,
     element,
     criterion: "Focus Appearance",
-    wcagGuideline: "2.4.11",
-    wcagLevel: "AA",
+    wcagGuideline: "2.4.13",
+    wcagLevel: "AAA",
     message: passed
       ? "Focus indicator meets WCAG 2.2 requirements"
       : hasFocusIndicator
@@ -321,7 +321,7 @@ export const autoFixWCAG22Results = (
     let fixed: boolean = false;
     if (result.wcagGuideline === "2.5.8") {
       fixed = autoFixTargetSize(result.element);
-    } else if (result.wcagGuideline === "2.4.11") {
+    } else if (result.wcagGuideline === "2.4.13") {
       fixed = autoFixFocusAppearance(result.element);
     }
 
@@ -402,7 +402,7 @@ export const getWCAG22Summary = (
     (r: WCAG22CheckResult): boolean => r.wcagGuideline === "2.5.8",
   );
   const focusAppearanceResults: Array<WCAG22CheckResult> = results.filter(
-    (r: WCAG22CheckResult): boolean => r.wcagGuideline === "2.4.11",
+    (r: WCAG22CheckResult): boolean => r.wcagGuideline === "2.4.13",
   );
 
   return {
