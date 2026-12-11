@@ -18,3 +18,4 @@ jobs:
           fail-on-severity: low
           fail-on-scopes: runtime, development, unknown
           comment-summary-in-pr: always
+          config-file: ./.github/dependency-review-config.yml
