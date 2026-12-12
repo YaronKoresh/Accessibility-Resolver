@@ -1,0 +1,59 @@
+name: Publish to npm
+
+on:
+  release:
+    types: [published]
+
+permissions:
+  contents: read
+  id-token: write
+
+jobs:
+  publish:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v7
+
+      - uses: actions/setup-node@v7
+        with:
+          node-version: '24'
+          registry-url: 'https://registry.npmjs.org'
+
+      - name: Update npm
+        run: npm install -g npm@latest
+
+      - name: Check Release Version
+        env:
+          TAG: ${{ github.event.release.tag_name }}
+        run: |
+          version=$(node -p "require('./package.json').version")
+          if [ "${TAG#v}" != "$version" ]; then
+            echo "Release tag $TAG does not match package version $version"
+            exit 1
+          fi
+
+      - name: Skip Published Version
+        id: published
+        run: |
+          name=$(node -p "require('./package.json').name")
+          version=$(node -p "require('./package.json').version")
+          if npm view "$name@$version" version >/dev/null 2>&1; then
+            echo "$name@$version is already on npm"
+            echo "skip=true" >> "$GITHUB_OUTPUT"
+          fi
+
+      - name: Installation
+        if: steps.published.outputs.skip != 'true'
+        run: npm ci
+
+      - name: Test
+        if: steps.published.outputs.skip != 'true'
+        run: npm test
+
+      - name: Build
+        if: steps.published.outputs.skip != 'true'
+        run: npm run build
+
+      - name: Publish
+        if: steps.published.outputs.skip != 'true'
+        run: npm publish --access public
