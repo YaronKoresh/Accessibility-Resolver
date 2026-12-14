@@ -1,0 +1,1 @@
+{"action":"opened","number":42,"pull_request":{"number":42,"title":"meta: bump jsdom from 29.1.1 to 31.2.0","user":{"login":"dependabot[bot]"},"head":{"ref":"dependabot/npm_and_yarn/jsdom-31.2.0","sha":"e1be5e89a09bfc2e835c158939df9ef8962e30d8"},"merged":false}}
