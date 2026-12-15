@@ -291,9 +291,13 @@ export class AccessibilityScanner {
         targetSizeIssues: number;
         focusAppearanceIssues: number;
       } = getWCAG22Summary(report.wcag22Results);
+      const fixed: number = report.wcag22Results.filter(
+        (r: WCAG22CheckResult): boolean => !r.passed && r.isAutofixed === true,
+      ).length;
+      const open: number = summary.failed - fixed;
       console.log(
-        `%c[WCAG 2.2] Checked ${summary.total} criteria: ${summary.passed} passed, ${summary.failed} failed`,
-        summary.failed > 0 ? "color: #c62828" : "color: #2e7d32",
+        `%c[WCAG 2.2] ${summary.total} element checks: ${summary.passed} passed, ${fixed} fixed, ${open} still failing`,
+        open > 0 ? "color: #c62828" : "color: #2e7d32",
       );
 
       if (summary.targetSizeIssues > 0) {
@@ -337,7 +341,7 @@ export class AccessibilityScanner {
       "font-size:1.3em;font-weight:bold;color:#003973;padding:5px;background:#e3f2fd;border-bottom:2px solid #003973;",
     );
     console.log(
-      `%cTotal Issues: %c${report.totalIssues}`,
+      `%cIssues Found: %c${report.totalIssues}`,
       "font-weight:bold;",
       "font-weight:normal;",
     );
@@ -347,7 +351,7 @@ export class AccessibilityScanner {
       `font-weight:normal;color:${report.autoFixedCount > 0 ? "green" : "grey"};`,
     );
     console.log(
-      `%cUnresolved: %c${report.unresolvedCount}`,
+      `%cStill Open: %c${report.unresolvedCount}`,
       "font-weight:bold;color:red;",
       `font-weight:normal;color:${report.unresolvedCount > 0 ? "red" : "green"};`,
     );
@@ -405,7 +409,7 @@ export class AccessibilityScanner {
 
     if (report.unresolvedCount === 0) {
       console.log(
-        "%c🎉 No unresolved accessibility issues found!",
+        "%cNo open issues in the checks that ran. Other WCAG criteria are not checked.",
         "color:green;font-weight:bold;font-size:1.1em;",
       );
     }

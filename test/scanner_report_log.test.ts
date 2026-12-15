@@ -1,0 +1,83 @@
+import { JSDOM } from "jsdom";
+import {
+  afterAll,
+  afterEach,
+  beforeAll,
+  describe,
+  expect,
+  it,
+  vi,
+} from "vitest";
+
+import { AccessibilityScanner } from "../src/core/scanner";
+
+beforeAll((): void => {
+  const dom: JSDOM = new JSDOM(
+    "<!doctype html><html><head></head><body></body></html>",
+  );
+  vi.stubGlobal("window", dom.window);
+  vi.stubGlobal("document", dom.window.document);
+  vi.stubGlobal("MutationObserver", dom.window.MutationObserver);
+  vi.stubGlobal("CSS", { escape: (value: string): string => value });
+  vi.stubGlobal("Document", dom.window.Document);
+  vi.stubGlobal("ShadowRoot", dom.window.ShadowRoot);
+  vi.stubGlobal("HTMLElement", dom.window.HTMLElement);
+  vi.stubGlobal("Element", dom.window.Element);
+  vi.stubGlobal("Node", dom.window.Node);
+});
+
+afterAll((): void => {
+  vi.unstubAllGlobals();
+});
+
+afterEach((): void => {
+  vi.restoreAllMocks();
+  document.head.innerHTML = "";
+  document.body.innerHTML = "";
+});
+
+const scanAndCollectLog = async (autoFix: boolean): Promise<string[][]> => {
+  document.body.innerHTML =
+    '<button id="small-button">Go</button><button id="next-button">Next</button>';
+  const lines: string[][] = [];
+  const collect = (...args: unknown[]): void => {
+    lines.push(args.map(String));
+  };
+  vi.spyOn(console, "log").mockImplementation(collect);
+  vi.spyOn(console, "groupCollapsed").mockImplementation(collect);
+  vi.spyOn(console, "groupEnd").mockImplementation((): void => {
+    void 0;
+  });
+  await new AccessibilityScanner({ autoFix, logResults: true }).scan();
+  return lines;
+};
+
+const findLine = (lines: string[][], text: string): string[] | undefined =>
+  lines.find((line: string[]): boolean => line[0].includes(text));
+
+describe("scanner console report", (): void => {
+  it("separates fixed checks from checks still failing", async (): Promise<void> => {
+    const lines: string[][] = await scanAndCollectLog(true);
+    const summary: string[] | undefined = findLine(lines, "[WCAG 2.2]");
+
+    expect(summary?.[0]).toContain(
+      "4 element checks: 0 passed, 4 fixed, 0 still failing",
+    );
+    expect(summary?.[1]).toBe("color: #2e7d32");
+    expect(findLine(lines, "Issues Found: %c4")).toBeDefined();
+    expect(findLine(lines, "Still Open: %c0")).toBeDefined();
+    expect(findLine(lines, "in the checks that ran")).toBeDefined();
+  });
+
+  it("marks the summary as failing while checks stay open", async (): Promise<void> => {
+    const lines: string[][] = await scanAndCollectLog(false);
+    const summary: string[] | undefined = findLine(lines, "[WCAG 2.2]");
+
+    expect(summary?.[0]).toContain(
+      "4 element checks: 0 passed, 0 fixed, 4 still failing",
+    );
+    expect(summary?.[1]).toBe("color: #c62828");
+    expect(findLine(lines, "Still Open: %c4")).toBeDefined();
+    expect(findLine(lines, "in the checks that ran")).toBeUndefined();
+  });
+});

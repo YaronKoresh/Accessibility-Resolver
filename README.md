@@ -99,7 +99,9 @@ Once the script loads, Accessibility Resolver:
 ### Console Output
 
 - **Critical**, **Moderate**, **Minor** and **Info** groups list unresolved issues with the element, a recommendation and the WCAG criterion
-- **Auto-Fixed** counts the issues that were corrected automatically
+- **Issues Found**, **Auto-Fixed** and **Still Open** count what the scan found, what it corrected automatically and what is left
+- The WCAG 2.2 line counts element checks, not success criteria, and turns red only when a check is still failing
+- The closing line covers only the checks that ran; see [WCAG Coverage](#wcag-coverage)
 
 ### Scan Results
 
