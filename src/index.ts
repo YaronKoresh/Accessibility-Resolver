@@ -63,8 +63,10 @@ export type {
 } from "./core/shadow-dom";
 
 export {
+  ARIA_ATTRIBUTES,
   ARIA_ID_REFERENCE_ATTRIBUTES,
   ARIA_MULTI_ID_REFERENCE_ATTRIBUTES,
+  findUnknownARIAAttributes,
   repairARIAReference,
   repairElementARIAReferences,
   validateARIAReference,
@@ -77,6 +79,7 @@ export {
 export type {
   ARIAValidationReport,
   ARIAValidationResult,
+  UnknownARIAAttribute,
 } from "./core/aria-validator";
 
 export {

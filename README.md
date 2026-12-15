@@ -29,7 +29,7 @@ Accessibility Resolver is a TypeScript library, shipped as a single browser scri
 
 ### Key Capabilities
 
-- **Automatic checks** for WCAG 2.2 target size and focus appearance, and for broken ARIA ID references
+- **Automatic checks** for WCAG 2.2 target size and focus appearance, for broken ARIA ID references and for unknown ARIA attribute names
 - **Automatic fixes** for undersized targets, missing focus indicators and repairable ARIA references
 - **Shadow DOM support**: open shadow roots are scanned, and their own styles and ID scopes are respected
 - **Live monitoring**: a MutationObserver rescans the page after DOM changes, without reacting to its own fixes
@@ -46,6 +46,7 @@ Accessibility Resolver is a TypeScript library, shipped as a single browser scri
 | **Target Size (2.5.8)** | Flags interactive targets smaller than 24×24 CSS pixels, unless a 24px circle centered on each undersized target clears every other target and every other undersized target's circle, or the target sits inline in a sentence |
 | **Focus Appearance (2.4.13)** | Measures the outline or box-shadow a target gets from its `:focus` and `:focus-visible` rules: thickness of at least 2px and contrast of at least 3:1 against the background, with translucent colors blended first |
 | **ARIA ID references (4.1.2)** | Validates `aria-labelledby`, `aria-describedby`, `aria-controls`, `aria-owns`, `aria-details`, `aria-flowto`, `aria-errormessage` and `aria-activedescendant`, and reports IDs that do not exist or that sit outside the element's shadow root |
+| **ARIA attribute names (4.1.2)** | Reports `aria-*` attributes that are not defined by WAI-ARIA, such as a misspelled `aria-labeledby` |
 
 ### 🛠️ Automatic Fixes
 
@@ -135,6 +136,7 @@ scanner.setupMutationObserver((nextReport) => {
 | `runWCAG22Checks`, `checkTargetSize`, `checkFocusAppearance` | Run the WCAG 2.2 checks directly |
 | `autoFixWCAG22Results`, `autoFixTargetSize`, `autoFixFocusAppearance` | Apply the automatic fixes |
 | `validateARIAReferences`, `validateARIAReference`, `repairARIAReference` | Validate and repair ARIA ID references |
+| `findUnknownARIAAttributes` | List `aria-*` attributes that WAI-ARIA does not define |
 | `traverseShadowDOM`, `querySelectorAllWithShadow` | Query elements across open shadow roots |
 
 ### Scanner Options
@@ -156,6 +158,7 @@ scanner.setupMutationObserver((nextReport) => {
 | 2.5.8 Target Size (Minimum) | AA | ✅ | ✅ |
 | 2.4.13 Focus Appearance | AAA | ✅ | ✅ |
 | 4.1.2 Name, Role, Value (ARIA ID references) | A | ✅ | Via `repairARIAReference` |
+| 4.1.2 Name, Role, Value (ARIA attribute names) | A | ✅ | ❌ |
 
 ---
 

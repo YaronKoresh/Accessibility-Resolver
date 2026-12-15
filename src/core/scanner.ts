@@ -10,6 +10,8 @@ import type { AccessibilityIssue, IssueSeverity, WCAGLevel } from "../utils";
 
 import {
   type ARIAValidationReport,
+  findUnknownARIAAttributes,
+  type UnknownARIAAttribute,
   validateARIAReferences,
 } from "./aria-validator";
 import { type ShadowDOMTraversalResult, traverseShadowDOM } from "./shadow-dom";
@@ -42,6 +44,8 @@ export interface ScanReport {
   shadowDOMInfo?: ShadowDOMTraversalResult;
 
   ariaValidation?: ARIAValidationReport;
+
+  unknownARIAAttributes?: UnknownARIAAttribute[];
 
   wcag22Results?: WCAG22CheckResult[];
 
@@ -256,6 +260,24 @@ export class AccessibilityScanner {
         ]
           .filter(Boolean)
           .join(" "),
+        "Robust",
+        "4.1.2",
+        false,
+        "A",
+      );
+    }
+
+    report.unknownARIAAttributes = findUnknownARIAAttributes(
+      root,
+      this.options.includeShadowDOM,
+    );
+
+    for (const unknown of report.unknownARIAAttributes) {
+      logIssue(
+        "Moderate",
+        `Unknown ARIA attribute "${unknown.attribute}"`,
+        unknown.element,
+        "Replace it with a valid ARIA attribute name, because browsers and assistive technology ignore unknown ones.",
         "Robust",
         "4.1.2",
         false,

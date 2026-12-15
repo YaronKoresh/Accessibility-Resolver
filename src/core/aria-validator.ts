@@ -24,6 +24,69 @@ export const ARIA_MULTI_ID_REFERENCE_ATTRIBUTES = [
   "aria-owns",
 ] as const;
 
+export const ARIA_ATTRIBUTES: ReadonlySet<string> = new Set<string>([
+  "aria-actions",
+  "aria-activedescendant",
+  "aria-atomic",
+  "aria-autocomplete",
+  "aria-braillelabel",
+  "aria-brailleroledescription",
+  "aria-busy",
+  "aria-checked",
+  "aria-colcount",
+  "aria-colindex",
+  "aria-colindextext",
+  "aria-colspan",
+  "aria-controls",
+  "aria-current",
+  "aria-describedby",
+  "aria-description",
+  "aria-details",
+  "aria-disabled",
+  "aria-dropeffect",
+  "aria-errormessage",
+  "aria-expanded",
+  "aria-flowto",
+  "aria-grabbed",
+  "aria-haspopup",
+  "aria-hidden",
+  "aria-invalid",
+  "aria-keyshortcuts",
+  "aria-label",
+  "aria-labelledby",
+  "aria-level",
+  "aria-live",
+  "aria-modal",
+  "aria-multiline",
+  "aria-multiselectable",
+  "aria-orientation",
+  "aria-owns",
+  "aria-placeholder",
+  "aria-posinset",
+  "aria-pressed",
+  "aria-readonly",
+  "aria-relevant",
+  "aria-required",
+  "aria-roledescription",
+  "aria-rowcount",
+  "aria-rowindex",
+  "aria-rowindextext",
+  "aria-rowspan",
+  "aria-selected",
+  "aria-setsize",
+  "aria-sort",
+  "aria-valuemax",
+  "aria-valuemin",
+  "aria-valuenow",
+  "aria-valuetext",
+]);
+
+export interface UnknownARIAAttribute {
+  element: Element;
+
+  attribute: string;
+}
+
 export interface ARIAValidationResult {
   isValid: boolean;
 
@@ -352,4 +415,24 @@ export const repairElementARIAReferences = (element: Element): string[] => {
   }
 
   return repairedAttributes;
+};
+
+export const findUnknownARIAAttributes = (
+  root: Element | Document = document,
+  includeShadowDOM: boolean = true,
+): UnknownARIAAttribute[] => {
+  const elements: Array<Element> = includeShadowDOM
+    ? querySelectorAllWithShadow("*", root)
+    : Array.from(root.querySelectorAll("*"));
+  const unknown: UnknownARIAAttribute[] = [];
+
+  for (const element of elements) {
+    for (const name of element.getAttributeNames()) {
+      if (name.startsWith("aria-") && !ARIA_ATTRIBUTES.has(name)) {
+        unknown.push({ element, attribute: name });
+      }
+    }
+  }
+
+  return unknown;
 };
