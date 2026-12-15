@@ -9,6 +9,7 @@ import {
 import type { AccessibilityIssue, IssueSeverity, WCAGLevel } from "../utils";
 
 import {
+  ARIA_ID_REFERENCE_ATTRIBUTES,
   type ARIAValidationReport,
   validateARIAReferences,
 } from "./aria-validator";
@@ -72,6 +73,8 @@ const MUTATION_OBSERVER_OPTIONS: MutationObserverInit = {
     "tabindex",
     "aria-hidden",
     "aria-label",
+    "aria-expanded",
+    ...ARIA_ID_REFERENCE_ATTRIBUTES,
     "id",
     "for",
     "value",
