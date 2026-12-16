@@ -1,4 +1,4 @@
-const Ajv = require("ajv");
+const Ajv = require("ajv-real");
 const draft4Schema = require("./draft-04.json");
 
 const fixedSchemas = new WeakMap();

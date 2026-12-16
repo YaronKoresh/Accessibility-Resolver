@@ -1,4 +1,4 @@
-const m = require('minimatch');
+const m = require('minimatch-real');
 
 const minimatch = m.minimatch || m;
 

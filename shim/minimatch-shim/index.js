@@ -1,3 +1,3 @@
-export * from 'minimatch';
-import { minimatch } from 'minimatch';
+export * from 'minimatch-real';
+import { minimatch } from 'minimatch-real';
 export default minimatch;
