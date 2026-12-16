@@ -110,17 +110,21 @@ export const cloneAutoFixRecord = (record: AutoFixRecord): AutoFixRecord => ({
   })),
 });
 
-const IMPORTANT_SUFFIX: RegExp = /\s*!\s*important\s*$/i;
+const IMPORTANT_KEYWORD = "important" as const;
 
 export const splitStylePriority = (
   value: string,
 ): { value: string; priority: string } => {
-  return IMPORTANT_SUFFIX.test(value)
-    ? {
-        value: value.replace(IMPORTANT_SUFFIX, "").trim(),
-        priority: "important",
-      }
-    : { value: value.trim(), priority: "" };
+  const trimmed: string = value.trim();
+  if (trimmed.toLowerCase().endsWith(IMPORTANT_KEYWORD)) {
+    const rest: string = trimmed
+      .slice(0, trimmed.length - IMPORTANT_KEYWORD.length)
+      .trimEnd();
+    if (rest.endsWith("!")) {
+      return { value: rest.slice(0, -1).trim(), priority: "important" };
+    }
+  }
+  return { value: trimmed, priority: "" };
 };
 
 export const revertElementChanges = (

@@ -42,8 +42,20 @@ const OUTLINE_WIDTH_KEYWORDS: Readonly<Record<string, string>> = {
   thick: "5px",
 };
 
-const FOCUS_IN_LAST_COMPOUND: RegExp =
-  /:focus(?:-visible)?(?![-\w])(?=[^\s>+~]*$)/;
+const FOCUS_PSEUDO_ONCE: RegExp = /:focus(?:-visible)?(?![-\w])/;
+const COMBINATOR_CHARS: ReadonlySet<string> = new Set<string>([">", "+", "~"]);
+
+const isCompoundBoundary = (char: string): boolean =>
+  COMBINATOR_CHARS.has(char) || char.trim() === "";
+
+const lastCompoundOf = (selector: string): string => {
+  let start: number = selector.length;
+  while (start > 0 && !isCompoundBoundary(selector[start - 1])) start -= 1;
+  return selector.slice(start);
+};
+
+export const hasFocusInLastCompound = (selector: string): boolean =>
+  FOCUS_PSEUDO_ONCE.test(lastCompoundOf(selector));
 const FOCUS_PSEUDO: RegExp = /:focus(?:-visible)?(?![-\w])/g;
 
 const splitSelectorList = (selectorText: string): string[] => {
@@ -65,7 +77,7 @@ const splitSelectorList = (selectorText: string): string[] => {
 };
 
 const focusSelectorMatches = (element: Element, selector: string): boolean => {
-  if (!FOCUS_IN_LAST_COMPOUND.test(selector)) return false;
+  if (!hasFocusInLastCompound(selector)) return false;
   let unfocused: string = selector.replace(FOCUS_PSEUDO, "").trim();
   if (!unfocused || /[\s>+~]$/.test(unfocused)) unfocused += "*";
   try {
@@ -299,7 +311,11 @@ const OUTLINE_LONGHANDS: ReadonlyArray<[OutlineProperty, string]> = [
   ["outlineColor", "outline-color"],
 ];
 
-const NEGATED_FOCUS_PSEUDO: RegExp = /:not\([^)]*:focus/;
+export const hasNegatedFocus = (selector: string): boolean =>
+  selector.split(")").some((segment: string): boolean => {
+    const negation: number = segment.indexOf(":not(");
+    return negation !== -1 && segment.indexOf(":focus", negation + 5) !== -1;
+  });
 const DEFAULT_RESTORING_KEYWORDS: ReadonlySet<string> = new Set<string>([
   "revert",
   "revert-layer",
@@ -329,8 +345,35 @@ const selectorMatches = (element: Element, selector: string): boolean => {
 const RELATED_FOCUS_PSEUDO: RegExp = /:focus(?:-visible|-within)?(?![-\w])/;
 const RELATED_FOCUS_PSEUDOS: RegExp = /:focus(?:-visible|-within)?(?![-\w])/g;
 const FOCUS_WITHIN_PSEUDO: RegExp = /:focus-within(?![-\w])/;
-const TRAILING_PSEUDO_ELEMENT: RegExp =
-  /(?:::[\w-]+(?:\([^)]*\))?|:(?:before|after|first-line|first-letter))$/i;
+const LEGACY_TRAILING_PSEUDO_ELEMENTS: ReadonlySet<string> = new Set<string>([
+  "before",
+  "after",
+  "first-line",
+  "first-letter",
+]);
+const NAME_CHAR: RegExp = /^[\w-]$/;
+
+export const stripTrailingPseudoElement = (selector: string): string => {
+  let end: number = selector.length;
+  if (selector.endsWith(")")) {
+    const open: number = selector.lastIndexOf("(");
+    if (open <= 0) return selector;
+    end = open;
+  }
+  let start: number = end;
+  while (start > 0 && NAME_CHAR.test(selector[start - 1])) start -= 1;
+  if (start === end) return selector;
+  if (selector.slice(start - 2, start) === "::") {
+    return selector.slice(0, start - 2);
+  }
+  const isLegacy: boolean =
+    end === selector.length &&
+    selector[start - 1] === ":" &&
+    LEGACY_TRAILING_PSEUDO_ELEMENTS.has(
+      selector.slice(start, end).toLowerCase(),
+    );
+  return isLegacy ? selector.slice(0, start - 1) : selector;
+};
 const SPECIFICITY_ID = 1000000 as const;
 const SPECIFICITY_CLASS = 1000 as const;
 const SELECTOR_LIST_PSEUDOS: ReadonlySet<string> = new Set<string>([
@@ -489,7 +532,7 @@ const relatedFocusSelectorMatches = (
   selector: string,
 ): boolean => {
   const parts: SelectorParts = splitCompounds(
-    selector.trim().replace(TRAILING_PSEUDO_ELEMENT, ""),
+    stripTrailingPseudoElement(selector.trim()),
   );
   let focusIndex: number = -1;
   parts.compounds.forEach((compound: string, index: number): void => {
@@ -657,7 +700,7 @@ export const getFocusIndicatorState = (
     )) {
       if (!hasFocusPseudo && !declaresOutline) continue;
       const selectors: string[] = splitSelectorList(rule.selectorText).filter(
-        (selector: string): boolean => !NEGATED_FOCUS_PSEUDO.test(selector),
+        (selector: string): boolean => !hasNegatedFocus(selector),
       );
       const focusSelectors: string[] = selectors.filter(
         (selector: string): boolean => focusSelectorMatches(element, selector),
