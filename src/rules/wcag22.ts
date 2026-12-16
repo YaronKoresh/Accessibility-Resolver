@@ -516,6 +516,13 @@ export const getWCAG22Summary = (
   };
 };
 
+const WCAG_PRINCIPLES: Readonly<Record<string, string>> = {
+  "1": "Perceivable",
+  "2": "Operable",
+  "3": "Understandable",
+  "4": "Robust",
+};
+
 export const convertToAccessibilityIssues = (
   results: WCAG22CheckResult[],
 ): AccessibilityIssue[] => {
@@ -525,7 +532,7 @@ export const convertToAccessibilityIssues = (
       (
         result: WCAG22CheckResult,
       ): {
-        severity: "Moderate";
+        severity: "Moderate" | "Minor";
         message: string;
         element: Element;
         recommendation: string;
@@ -535,13 +542,12 @@ export const convertToAccessibilityIssues = (
         isAutofixed: boolean;
         timestamp: number;
       } => ({
-        severity: "Moderate" as const,
+        severity: result.wcagLevel === "AAA" ? "Minor" : "Moderate",
         message: result.message,
         element: result.element,
         recommendation: result.recommendation,
-        wcagPrinciple: result.wcagGuideline.startsWith("2.4")
-          ? "Operable"
-          : "Operable",
+        wcagPrinciple:
+          WCAG_PRINCIPLES[result.wcagGuideline.charAt(0)] ?? "Operable",
         wcagGuideline: result.wcagGuideline,
         wcagLevel: result.wcagLevel,
         isAutofixed: result.isAutofixed || false,
