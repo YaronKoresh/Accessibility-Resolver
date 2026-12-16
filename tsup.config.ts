@@ -1,13 +1,10 @@
-import fs from 'node:fs/promises';
+import { rmSync } from 'node:fs';
 import { builtinModules } from 'node:module';
-import path from 'node:path';
-import process from 'node:process';
-import postcss from 'postcss';
-import postcssModules from 'postcss-modules';
-import { defineConfig } from 'tsup';
+import { defineConfig, type Options } from 'tsup';
 
-export default defineConfig([{
-    name: 'client',
+rmSync('dist', { recursive: true, force: true });
+
+const sharedOptions: Options = {
     platform: 'browser',
     shims: false,
     plugins: [
@@ -28,19 +25,38 @@ export default defineConfig([{
         }
       }
     ],
-    entry: ['src/index.ts'],
     outDir: 'dist',
     tsconfig: 'tsconfig/client.json',
-    clean: true,
-    format: ["iife"],
-    globalName: "AccessibilityResolver",
+    clean: false,
     dts: false,
     splitting: false,
     sourcemap: false,
-    minify: true,
     injectStyle: false,
     treeshake: true,
     define: {
       'process.env.NODE_ENV': JSON.stringify('production')
     }
+};
+
+export default defineConfig([{
+    ...sharedOptions,
+    name: 'client',
+    entry: { index: 'src/auto.ts' },
+    format: ["iife"],
+    globalName: "AccessibilityResolver",
+    minify: true
+}, {
+    ...sharedOptions,
+    name: 'library',
+    entry: { index: 'src/index.ts' },
+    format: ["esm"],
+    minify: false,
+    outExtension: () => ({ js: '.mjs' })
+}, {
+    ...sharedOptions,
+    name: 'auto',
+    entry: { auto: 'src/auto.ts' },
+    format: ["esm"],
+    minify: false,
+    outExtension: () => ({ js: '.mjs' })
 }])

@@ -3,6 +3,7 @@ import {
   afterAll,
   afterEach,
   beforeAll,
+  beforeEach,
   describe,
   expect,
   it,
@@ -10,6 +11,8 @@ import {
 } from "vitest";
 
 import { AccessibilityScanner } from "../src/core/scanner";
+
+import { mockLayout } from "./layout_support";
 
 beforeAll((): void => {
   const dom: JSDOM = new JSDOM(
@@ -36,7 +39,10 @@ afterEach((): void => {
   document.body.innerHTML = "";
 });
 
-const scanAndCollectLog = async (autoFix: boolean): Promise<string[][]> => {
+const scanAndCollectLog = async (
+  autoFix: boolean,
+  autoFixAAA: boolean = true,
+): Promise<string[][]> => {
   document.body.innerHTML =
     '<button id="small-button">Go</button><button id="next-button">Next</button>';
   const lines: string[][] = [];
@@ -48,12 +54,18 @@ const scanAndCollectLog = async (autoFix: boolean): Promise<string[][]> => {
   vi.spyOn(console, "groupEnd").mockImplementation((): void => {
     void 0;
   });
-  await new AccessibilityScanner({ autoFix, logResults: true }).scan();
+  await new AccessibilityScanner({
+    autoFix,
+    autoFixAAA,
+    logResults: true,
+  }).scan();
   return lines;
 };
 
 const findLine = (lines: string[][], text: string): string[] | undefined =>
   lines.find((line: string[]): boolean => line[0].includes(text));
+
+beforeEach(mockLayout);
 
 describe("scanner console report", (): void => {
   it("separates fixed checks from checks still failing", async (): Promise<void> => {
@@ -61,7 +73,7 @@ describe("scanner console report", (): void => {
     const summary: string[] | undefined = findLine(lines, "[WCAG 2.2]");
 
     expect(summary?.[0]).toContain(
-      "4 element checks: 0 passed, 4 fixed, 0 still failing",
+      "6 element checks: 2 passed, 4 fixed, 0 still failing",
     );
     expect(summary?.[1]).toBe("color: #2e7d32");
     expect(findLine(lines, "Issues Found: %c4")).toBeDefined();
@@ -69,12 +81,24 @@ describe("scanner console report", (): void => {
     expect(findLine(lines, "in the checks that ran")).toBeDefined();
   });
 
+  it("keeps level AAA focus appearance checks open by default", async (): Promise<void> => {
+    const lines: string[][] = await scanAndCollectLog(true, false);
+    const summary: string[] | undefined = findLine(lines, "[WCAG 2.2]");
+
+    expect(summary?.[0]).toContain(
+      "6 element checks: 2 passed, 2 fixed, 2 still failing",
+    );
+    expect(summary?.[1]).toBe("color: #c62828");
+    expect(findLine(lines, "Still Open: %c2")).toBeDefined();
+    expect(findLine(lines, "Focus Visible (2.4.7)")).toBeUndefined();
+  });
+
   it("marks the summary as failing while checks stay open", async (): Promise<void> => {
     const lines: string[][] = await scanAndCollectLog(false);
     const summary: string[] | undefined = findLine(lines, "[WCAG 2.2]");
 
     expect(summary?.[0]).toContain(
-      "4 element checks: 0 passed, 0 fixed, 4 still failing",
+      "6 element checks: 2 passed, 0 fixed, 4 still failing",
     );
     expect(summary?.[1]).toBe("color: #c62828");
     expect(findLine(lines, "Still Open: %c4")).toBeDefined();
