@@ -1,3 +1,21 @@
+import type { AutoFixRecord } from "./fix-record";
+
+export {
+  captureElementFix,
+  cloneAutoFixRecord,
+  diffElementSnapshots,
+  formatAutoFixChange,
+  revertElementChanges,
+  snapshotElement,
+  splitStylePriority,
+} from "./fix-record";
+export type {
+  AutoFixChange,
+  AutoFixChangeKind,
+  AutoFixRecord,
+  ElementSnapshot,
+} from "./fix-record";
+
 export type RGBAColor = [number, number, number, number];
 
 export type HSLColor = [number, number, number];
@@ -15,6 +33,7 @@ export interface AccessibilityIssue {
   wcagGuideline?: string;
   wcagLevel?: WCAGLevel;
   isAutofixed: boolean;
+  fix?: AutoFixRecord;
   timestamp: number;
 }
 

@@ -48,7 +48,13 @@ describe("WCAG 2.2 success criteria", (): void => {
 
     expect(getWCAG22Summary(results).focusAppearanceIssues).toBe(1);
 
-    autoFixWCAG22Results(results);
+    autoFixWCAG22Results(results, { includeAAA: false });
+
+    expect(
+      document.getElementById("go")!.hasAttribute("data-ar-focus-fix"),
+    ).toBe(false);
+
+    autoFixWCAG22Results(results, { includeAAA: true });
 
     const focusResult: WCAG22CheckResult | undefined = results.find(
       (r: WCAG22CheckResult): boolean => r.wcagGuideline === "2.4.13",

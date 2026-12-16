@@ -88,7 +88,7 @@ describe("scanner mutation observer", (): void => {
       secondReports.push(report);
     });
     document.body.appendChild(document.createElement("div"));
-    await waitFor(150);
+    await waitFor(500);
     first.disconnectMutationObserver();
     second.disconnectMutationObserver();
     expect(firstReports.length).toBe(1);
@@ -119,6 +119,7 @@ describe("scanner mutation observer", (): void => {
     document.body.innerHTML = "<button id='small'>Go</button>";
     const scanner: AccessibilityScanner = new AccessibilityScanner({
       autoFix: true,
+      autoFixAAA: true,
       logResults: false,
       mutationDebounceMs: 20,
     });

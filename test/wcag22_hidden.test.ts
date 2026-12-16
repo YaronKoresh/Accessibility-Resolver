@@ -53,7 +53,7 @@ describe("runWCAG22Checks and hidden elements", (): void => {
 
   it("still checks a visible button", (): void => {
     document.body.innerHTML = "<div><button>Go</button></div>";
-    expect(runWCAG22Checks(document, false)).toHaveLength(2);
+    expect(runWCAG22Checks(document, false)).toHaveLength(3);
   });
 
   it("skips a button inside a shadow root whose host is display none", (): void => {

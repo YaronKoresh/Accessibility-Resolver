@@ -13,6 +13,8 @@ import {
 import { AccessibilityScanner, type ScanReport } from "../src/core/scanner";
 import { autoFixWCAG22Results, runWCAG22Checks } from "../src/rules/wcag22";
 
+import { mockLayout } from "./layout_support";
+
 beforeAll((): void => {
   const dom: JSDOM = new JSDOM(
     "<!doctype html><html><head></head><body></body></html>",
@@ -39,6 +41,8 @@ const buildPage = (): HTMLButtonElement => {
   return document.getElementById("small-button") as HTMLButtonElement;
 };
 
+beforeEach(mockLayout);
+
 describe("AccessibilityScanner autoFix option", () => {
   let button: HTMLButtonElement;
 
@@ -54,6 +58,7 @@ describe("AccessibilityScanner autoFix option", () => {
   it("fixes failing target size and focus checks when autoFix is true", async (): Promise<void> => {
     const scanner: AccessibilityScanner = new AccessibilityScanner({
       autoFix: true,
+      autoFixAAA: true,
       logResults: false,
     });
     const report: ScanReport = await scanner.scan();
@@ -65,6 +70,22 @@ describe("AccessibilityScanner autoFix option", () => {
     expect(button.style.minHeight).toBe("24px");
     expect(button.getAttribute("data-ar-focus-fix")).toBe("true");
     expect(document.getElementById("ar-focus-appearance-fix")).not.toBeNull();
+  });
+
+  it("leaves level AAA focus appearance failures open when autoFixAAA is false", async (): Promise<void> => {
+    const scanner: AccessibilityScanner = new AccessibilityScanner({
+      autoFixAAA: false,
+      logResults: false,
+    });
+    const report: ScanReport = await scanner.scan();
+
+    expect(report.totalIssues).toBe(4);
+    expect(report.autoFixedCount).toBe(2);
+    expect(report.unresolvedCount).toBe(2);
+    expect(report.bySeverity.Minor).toHaveLength(2);
+    expect(button.style.minWidth).toBe("24px");
+    expect(button.hasAttribute("data-ar-focus-fix")).toBe(false);
+    expect(document.getElementById("ar-focus-appearance-fix")).toBeNull();
   });
 
   it("only reports and changes nothing when autoFix is false", async (): Promise<void> => {
@@ -88,11 +109,30 @@ describe("AccessibilityScanner autoFix option", () => {
       (r): boolean => !r.passed,
     ).length;
 
-    autoFixWCAG22Results(results);
+    autoFixWCAG22Results(results, { includeAAA: false });
 
     expect(failedBefore).toBe(4);
     expect(results.filter((r): boolean => r.isAutofixed === true)).toHaveLength(
+      2,
+    );
+
+    autoFixWCAG22Results(results, { includeAAA: true });
+
+    expect(results.filter((r): boolean => r.isAutofixed === true)).toHaveLength(
       4,
     );
+  });
+});
+
+describe("autoFixAAA default", (): void => {
+  it("fixes level AAA focus appearance failures when no option is given", async (): Promise<void> => {
+    document.body.innerHTML = "<button id='plain'>Next</button>";
+    const scanner: AccessibilityScanner = new AccessibilityScanner({
+      logResults: false,
+    });
+    await scanner.scan();
+    expect(
+      document.getElementById("plain")!.getAttribute("data-ar-focus-fix"),
+    ).toBe("true");
   });
 });

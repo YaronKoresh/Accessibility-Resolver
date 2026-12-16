@@ -1,12 +1,20 @@
 import type { ScannerOptions, ScanReport } from "./core/scanner";
-import type { AccessibilityIssue, IssueSeverity, WCAGLevel } from "./utils";
+import type {
+  AccessibilityIssue,
+  AutoFixRecord,
+  IssueSeverity,
+  WCAGLevel,
+} from "./utils";
 
-export { AR_CONFIG, AR_SELECTOR_STRINGS } from "./config";
-export type { ARConfig, ARSelectorStrings } from "./config";
+export { AR_CONFIG } from "./config";
+export type { ARConfig } from "./config";
 
 export {
   blendColors,
+  captureElementFix,
+  diffElementSnapshots,
   escapeHtml,
+  formatAutoFixChange,
   generateUniqueElementId,
   getContrastRatioBetweenColors,
   getDeviceOrientation,
@@ -30,11 +38,16 @@ export {
   parseCssColorString,
   restoreOriginalInlineStyle,
   rgbToHsl,
+  snapshotElement,
   storeOriginalInlineStyle,
 } from "./utils";
 
 export type {
   AccessibilityIssue,
+  AutoFixChange,
+  AutoFixChangeKind,
+  AutoFixRecord,
+  ElementSnapshot,
   HSLColor,
   IssueSeverity,
   RGBAColor,
@@ -63,10 +76,16 @@ export type {
 } from "./core/shadow-dom";
 
 export {
+  ARIA_ATTRIBUTES,
   ARIA_ID_REFERENCE_ATTRIBUTES,
   ARIA_MULTI_ID_REFERENCE_ATTRIBUTES,
+  ARIA_POPUP_REFERENCE_ATTRIBUTES,
+  describeARIATarget,
+  getARIAExpandedState,
+  findUnknownARIAAttributes,
   repairARIAReference,
   repairElementARIAReferences,
+  suggestARIATarget,
   validateARIAReference,
   validateARIAReferences,
   validateAriaDescribedby,
@@ -77,6 +96,7 @@ export {
 export type {
   ARIAValidationReport,
   ARIAValidationResult,
+  UnknownARIAAttribute,
 } from "./core/aria-validator";
 
 export {
@@ -84,6 +104,7 @@ export {
   autoFixTargetSize,
   autoFixWCAG22Results,
   checkFocusAppearance,
+  checkFocusVisible,
   checkTargetSize,
   convertToAccessibilityIssues,
   getWCAG22Summary,
@@ -93,6 +114,7 @@ export {
 export type {
   FocusAppearanceCheckResult,
   TargetSizeCheckResult,
+  WCAG22AutoFixOptions,
   WCAG22CheckResult,
 } from "./rules/wcag22";
 
@@ -117,6 +139,7 @@ export const logIssue: (
   wcagGuideline?: string,
   isAutofixed?: boolean,
   wcagLevel?: WCAGLevel,
+  fix?: AutoFixRecord,
 ) => AccessibilityIssue = _logIssue;
 export const setAttributeAndLog: (
   element: Element,
@@ -179,14 +202,3 @@ export const init = (): void => {
       console.error("Accessibility Resolver failed to initialize:", error);
     });
 };
-
-if (typeof document !== "undefined") {
-  if (
-    document.readyState === "complete" ||
-    document.readyState === "interactive"
-  ) {
-    setTimeout(init, 0);
-  } else {
-    document.addEventListener("DOMContentLoaded", init);
-  }
-}

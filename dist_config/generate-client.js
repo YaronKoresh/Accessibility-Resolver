@@ -20,3 +20,10 @@ fs.renameSync(
   { force: true },
 );
 fs.rmSync(path.join(DIST_DIR, "index.d.ts"), { force: true });
+
+for (const fileName of ["index.js", "index.mjs", "index.css"]) {
+  if (!fs.existsSync(path.join(DIST_DIR, fileName))) {
+    console.error(`Build output dist/${fileName} is missing.`);
+    process.exit(1);
+  }
+}
