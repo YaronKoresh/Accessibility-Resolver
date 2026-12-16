@@ -1,0 +1,1 @@
+{"action":"snapshot","number":14,"pull_request":{"number":14,"title":"Fix severe vulnerabilities","user":{"login":"YaronKoresh"},"head":{"ref":"fix-severe-vulnerabilities","sha":"8ad1a7014f492299212afd850e2dc27ef0e5216d"},"merged":true,"state":"closed","body":"Fixed vulnerabilities and removed manage-git.bat","closes":"-"}}
