@@ -10,6 +10,9 @@ on:
     types: [submitted, edited, dismissed]
   pull_request_review_comment:
     types: [created, edited]
+  workflow_run:
+    workflows: [Check, Quality]
+    types: [completed]
 permissions:
   contents: write
   issues: read
