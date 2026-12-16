@@ -188,4 +188,27 @@ describe("scanner mutation observer", (): void => {
       ),
     ).toBe(true);
   });
+
+  it.each(["aria-expanded", "aria-controls", "aria-activedescendant"])(
+    "rescans when %s changes",
+    async (attribute: string): Promise<void> => {
+      document.body.innerHTML = "<input id='box' role='combobox' />";
+      const scanner: AccessibilityScanner = new AccessibilityScanner({
+        autoFix: false,
+        logResults: false,
+        mutationDebounceMs: 20,
+      });
+      const reports: ScanReport[] = [];
+      vi.spyOn(console, "warn").mockImplementation((): void => {
+        void 0;
+      });
+      scanner.setupMutationObserver((report: ScanReport): void => {
+        reports.push(report);
+      });
+      document.getElementById("box")!.setAttribute(attribute, "list");
+      await waitFor(120);
+      scanner.disconnectMutationObserver();
+      expect(reports.length).toBe(1);
+    },
+  );
 });
