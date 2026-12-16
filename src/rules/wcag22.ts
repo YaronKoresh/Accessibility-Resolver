@@ -300,9 +300,8 @@ export const checkFocusAppearance = (
   }
 
   const boxShadow: string = focusedStyle.boxShadow;
-  const hasBoxShadowIndicator: boolean = Boolean(
-    boxShadow && boxShadow !== "none",
-  );
+  const hasBoxShadowIndicator: boolean =
+    Boolean(boxShadow) && !/(?:^|\s)none$/i.test(boxShadow.trim());
 
   const meetsMinArea: boolean =
     focusIndicatorArea >= minArea ||
