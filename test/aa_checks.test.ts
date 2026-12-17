@@ -192,6 +192,19 @@ describe("clickable elements the keyboard cannot reach", (): void => {
     ).toEqual([]);
   });
 
+  it("ignores an onclick property that does nothing", (): void => {
+    expect(
+      signalOf("<div id='t'>Text</div>", (element: HTMLElement): void => {
+        element.onclick = new Function() as () => void;
+      }),
+    ).toBeNull();
+    expect(
+      signalOf("<div id='t'>Text</div>", (element: HTMLElement): void => {
+        element.onclick = new Function("return () => {}")() as () => void;
+      }),
+    ).toBeNull();
+  });
+
   it("sees an onclick property, jQuery, React and a pointer cursor", (): void => {
     expect(
       signalOf("<div id='t'>Open</div>", (element: HTMLElement): void => {

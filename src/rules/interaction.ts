@@ -217,11 +217,18 @@ const startsPointerCursor = (element: Element): boolean => {
   return !parent || window.getComputedStyle(parent).cursor !== "pointer";
 };
 
+const EMPTY_HANDLER: RegExp =
+  /^(?:function\s*[\w$]*\s*\(\s*\)|\(\s*\)\s*=>)\s*\{\s*\}$/;
+
+const hasOnclickHandler = (element: Element): boolean => {
+  const handler: unknown = (element as Partial<HTMLElement>).onclick;
+  return (
+    typeof handler === "function" && !EMPTY_HANDLER.test(String(handler).trim())
+  );
+};
+
 export const getClickSignal = (element: Element): ClickSignal => {
-  if (
-    element.hasAttribute("onclick") ||
-    typeof (element as Partial<HTMLElement>).onclick === "function"
-  ) {
+  if (element.hasAttribute("onclick") || hasOnclickHandler(element)) {
     return "onclick";
   }
   const role: string = cleanText(element.getAttribute("role")).toLowerCase();
