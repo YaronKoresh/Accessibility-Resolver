@@ -3832,6 +3832,9 @@ var hasFrameworkClick = (element) => {
   const vueInvokers = element._vei;
   return vueInvokers !== void 0 && "onClick" in vueInvokers;
 };
+var isReactEventRoot = (element) => Object.keys(element).some(
+  (key) => key.startsWith("_reactListening") || key.startsWith("__reactContainer$") || key === "_reactRootContainer"
+);
 var startsPointerCursor = (element) => {
   if (window.getComputedStyle(element).cursor !== "pointer") return false;
   const parent = getComposedParent(element);
@@ -3848,7 +3851,9 @@ var getClickSignal = (element) => {
   }
   const role = cleanText(element.getAttribute("role")).toLowerCase();
   if (INTERACTIVE_ROLES.has(role)) return "role";
-  if (clickListeners.has(element)) return "listener";
+  if (clickListeners.has(element) && !isReactEventRoot(element)) {
+    return "listener";
+  }
   if (hasJQueryClick(element)) return "jquery";
   if (hasDelegatedClick(element)) return "delegated";
   if (hasFrameworkClick(element)) return "framework";

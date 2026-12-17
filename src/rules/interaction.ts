@@ -211,6 +211,14 @@ const hasFrameworkClick = (element: Element): boolean => {
   return vueInvokers !== undefined && "onClick" in vueInvokers;
 };
 
+const isReactEventRoot = (element: Element): boolean =>
+  Object.keys(element).some(
+    (key: string): boolean =>
+      key.startsWith("_reactListening") ||
+      key.startsWith("__reactContainer$") ||
+      key === "_reactRootContainer",
+  );
+
 const startsPointerCursor = (element: Element): boolean => {
   if (window.getComputedStyle(element).cursor !== "pointer") return false;
   const parent: Element | null = getComposedParent(element);
@@ -233,7 +241,9 @@ export const getClickSignal = (element: Element): ClickSignal => {
   }
   const role: string = cleanText(element.getAttribute("role")).toLowerCase();
   if (INTERACTIVE_ROLES.has(role)) return "role";
-  if (clickListeners.has(element)) return "listener";
+  if (clickListeners.has(element) && !isReactEventRoot(element)) {
+    return "listener";
+  }
   if (hasJQueryClick(element)) return "jquery";
   if (hasDelegatedClick(element)) return "delegated";
   if (hasFrameworkClick(element)) return "framework";

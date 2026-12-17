@@ -192,6 +192,23 @@ describe("clickable elements the keyboard cannot reach", (): void => {
     ).toEqual([]);
   });
 
+  it("ignores the listeners React puts on its root container", (): void => {
+    trackClickListeners();
+    const listen = (element: HTMLElement): void => {
+      element.addEventListener("click", (): void => {
+        void 0;
+      });
+    };
+    expect(
+      signalOf("<div id='t'><p>App</p></div>", (element: HTMLElement): void => {
+        (element as unknown as Record<string, boolean>)._reactListeningabc =
+          true;
+        listen(element);
+      }),
+    ).toBeNull();
+    expect(signalOf("<div id='t'>Open</div>", listen)).toBe("listener");
+  });
+
   it("ignores an onclick property that does nothing", (): void => {
     expect(
       signalOf("<div id='t'>Text</div>", (element: HTMLElement): void => {
