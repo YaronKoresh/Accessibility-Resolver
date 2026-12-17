@@ -10,6 +10,7 @@ import {
 } from "vitest";
 
 import { AccessibilityScanner, type ScanReport } from "../src/core/scanner";
+import { setFocusProbeEnabled } from "../src/rules/focus-probe";
 import {
   autoFixWCAG22Results,
   checkFocusVisible,
@@ -40,6 +41,7 @@ afterAll((): void => {
 });
 
 beforeEach((): void => {
+  setFocusProbeEnabled(true);
   document.head.innerHTML = "";
   document.body.innerHTML = "";
 });
@@ -170,6 +172,7 @@ describe("checkFocusVisible", (): void => {
   });
 
   it("reads the styles of the element's shadow root only", (): void => {
+    setFocusProbeEnabled(false);
     document.head.innerHTML =
       "<style>button { outline: none; }</style><style>button:focus { background: #ff0; }</style>";
     const removing: CSSStyleSheet = document.styleSheets[0] as CSSStyleSheet;
@@ -192,6 +195,7 @@ describe("checkFocusVisible", (): void => {
   });
 
   it("reads adopted style sheets", (): void => {
+    setFocusProbeEnabled(false);
     document.head.innerHTML = "<style>button { outline: none; }</style>";
     const sheet: CSSStyleSheet = document.styleSheets[0] as CSSStyleSheet;
     document.body.innerHTML = "<div id='host'></div>";
@@ -264,7 +268,11 @@ describe("scanner focus and target size fix options", (): void => {
   const scan = async (
     options: { autoFixAAA?: boolean; autoFixTargetSize?: boolean } = {},
   ): Promise<ScanReport> =>
-    new AccessibilityScanner({ logResults: false, ...options }).scan();
+    new AccessibilityScanner({
+      checkPage: false,
+      logResults: false,
+      ...options,
+    }).scan();
 
   it("fixes 2.4.7 failures and leaves pure 2.4.13 failures untouched with autoFixAAA false", async (): Promise<void> => {
     document.head.innerHTML = "<style>.bare { outline: none; }</style>";
@@ -333,7 +341,10 @@ describe("scanner focus and target size fix options", (): void => {
     vi.spyOn(console, "groupEnd").mockImplementation((): void => {
       void 0;
     });
-    await new AccessibilityScanner({ logResults: true }).scan();
+    await new AccessibilityScanner({
+      checkPage: false,
+      logResults: true,
+    }).scan();
     vi.restoreAllMocks();
     expect(lines).toContain("  - Focus Visible (2.4.7) issues: 1");
   });
@@ -418,6 +429,7 @@ describe("checkFocusVisible with indicators drawn elsewhere", (): void => {
     document.body.innerHTML =
       "<label class='cb'><input id='target' type='checkbox'><span></span></label>";
     const report: ScanReport = await new AccessibilityScanner({
+      checkPage: false,
       autoFixAAA: false,
       logResults: false,
     }).scan();

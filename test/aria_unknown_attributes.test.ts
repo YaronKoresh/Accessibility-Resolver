@@ -70,6 +70,7 @@ describe("unknown ARIA attributes", (): void => {
   it("adds an unresolved issue to the scan report", async (): Promise<void> => {
     document.body.innerHTML = '<div aria-auto="list"></div>';
     const report: ScanReport = await new AccessibilityScanner({
+      checkPage: false,
       autoFix: false,
       logResults: false,
     }).scan();

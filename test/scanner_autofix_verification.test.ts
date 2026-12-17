@@ -20,7 +20,7 @@ import {
 import type { WCAG22CheckResult } from "../src/rules/wcag22";
 import type { AccessibilityIssue, AutoFixChange } from "../src/utils";
 
-import { mockLayout } from "./layout_support";
+import { mockFixedLayout, mockLayout } from "./layout_support";
 
 beforeAll((): void => {
   const dom: JSDOM = new JSDOM(
@@ -109,9 +109,9 @@ describe("focus fix verification", (): void => {
     expect(document.getElementById(FIX_STYLE_ID)).toBeNull();
   });
 
-  it("picks a light or dark indicator that contrasts with the background", async (): Promise<void> => {
+  it("picks a light or dark indicator that contrasts with the area behind the outline", async (): Promise<void> => {
     document.body.innerHTML =
-      '<button id="blue" style="background-color:#0056b3">x</button><button id="dark" style="background-color:#343434">y</button><button id="plain" style="background-color:#ffffff">z</button>';
+      '<div style="background-color:#0056b3"><button id="blue">x</button></div><div style="background-color:#343434"><button id="dark">y</button></div><div style="background-color:#ffffff"><button id="plain">z</button></div>';
     const report: ScanReport = await scanFocusOnly();
 
     for (const id of ["blue", "dark", "plain"]) {
@@ -174,6 +174,7 @@ describe("target size fix verification", (): void => {
   };
 
   it("leaves the issue open and the element unchanged when the fix has no effect", async (): Promise<void> => {
+    mockFixedLayout();
     buildPage();
     const scanner: AccessibilityScanner = new AccessibilityScanner({
       autoFixAAA: false,
@@ -191,6 +192,7 @@ describe("target size fix verification", (): void => {
   });
 
   it("restores the previous inline value when the fix has no effect", async (): Promise<void> => {
+    mockFixedLayout();
     document.body.innerHTML =
       '<button id="a" style="min-width: 5px;">x</button><button id="b">y</button>';
     await new AccessibilityScanner({ logResults: false }).scan();

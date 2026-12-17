@@ -111,6 +111,69 @@ export {
   runWCAG22Checks,
 } from "./rules/wcag22";
 
+export {
+  checkFocusableInAriaHidden,
+  checkFocusStopRendered,
+  checkPositiveTabindex,
+  runKeyboardChecks,
+} from "./rules/keyboard";
+
+export type { KeyboardCheckResult } from "./rules/keyboard";
+
+export {
+  checkControlName,
+  checkImageAlternative,
+  checkPlaceholderContrast,
+  checkTextContrast,
+  getAccessibleName,
+  runContentChecks,
+} from "./rules/content";
+
+export type { ContentCheckResult } from "./rules/content";
+
+export {
+  checkBypassBlocks,
+  checkDuplicateIds,
+  checkPageLanguage,
+  checkPageTitle,
+  checkTimedRefresh,
+  runStructureChecks,
+} from "./rules/structure";
+
+export type { StructureCheckResult } from "./rules/structure";
+
+export {
+  getClickSignal,
+  stopTrackingClickListeners,
+  trackClickListeners,
+} from "./rules/interaction";
+
+export type { ClickSignal } from "./rules/interaction";
+
+export { computeAccessibleName } from "./rules/accname";
+
+export { getBackdrop } from "./rules/backdrop";
+
+export type { Backdrop } from "./rules/backdrop";
+
+export type { AccessibleName, NameSource } from "./rules/accname";
+
+export {
+  DEFAULT_CONFORMANCE_TARGET,
+  describeConformanceTarget,
+  getWCAGCriterion,
+  isWithinConformanceTarget,
+  resolveConformanceTarget,
+  WCAG_CRITERIA,
+} from "./rules/criteria";
+
+export type {
+  ConformanceLevel,
+  ConformanceTarget,
+  WCAGCriterion,
+  WCAGVersion,
+} from "./rules/criteria";
+
 export type {
   FocusAppearanceCheckResult,
   TargetSizeCheckResult,
@@ -172,7 +235,7 @@ export type { ScanReport, ScannerOptions } from "./core/scanner";
 
 export const VERSION = "1.1.0" as const;
 
-export const init = (): void => {
+export const init = (options: ScannerOptions = {}): void => {
   console.log(
     "%c Made by Yaron Koresh ",
     "background:#4CAF50;color:white;font-size:1em;font-weight:bold;padding:5px 10px;border-radius:3px;",
@@ -186,6 +249,7 @@ export const init = (): void => {
     includeShadowDOM: true,
     autoFix: true,
     logResults: true,
+    ...options,
   });
 
   scanner

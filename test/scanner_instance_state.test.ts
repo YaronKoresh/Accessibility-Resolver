@@ -51,7 +51,11 @@ const isInside = (root: Element, issues: AccessibilityIssue[]): boolean =>
   );
 
 const createScanner = (): AccessibilityScanner =>
-  new AccessibilityScanner({ autoFix: false, logResults: false });
+  new AccessibilityScanner({
+    checkPage: false,
+    autoFix: false,
+    logResults: false,
+  });
 
 describe("scanner instance state", (): void => {
   it("keeps the issues of two scanners apart", async (): Promise<void> => {
@@ -131,6 +135,7 @@ describe("scanner instance state", (): void => {
   it("counts automatic fixes per scan", async (): Promise<void> => {
     document.body.innerHTML = '<button id="small">Go</button>';
     const fixing: AccessibilityScanner = new AccessibilityScanner({
+      checkPage: false,
       autoFix: true,
       logResults: false,
     });

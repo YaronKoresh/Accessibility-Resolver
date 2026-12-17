@@ -1,6 +1,7 @@
 import { JSDOM } from "jsdom";
 import {
   afterAll,
+  afterEach,
   beforeAll,
   beforeEach,
   describe,
@@ -10,6 +11,8 @@ import {
 } from "vitest";
 
 import { autoFixTargetSize } from "../src/rules/wcag22";
+
+import { mockFixedLayout } from "./layout_support";
 
 beforeAll((): void => {
   const dom: JSDOM = new JSDOM(
@@ -29,7 +32,12 @@ afterAll((): void => {
 });
 
 beforeEach((): void => {
+  mockFixedLayout();
   document.body.innerHTML = "";
+});
+
+afterEach((): void => {
+  vi.restoreAllMocks();
 });
 
 describe("autoFixTargetSize and the display of the target", (): void => {

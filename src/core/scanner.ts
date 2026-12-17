@@ -1,4 +1,24 @@
 import { AR_CONFIG } from "../config";
+import { waitForBackdropImages } from "../rules/backdrop";
+import { type ContentCheckResult, runContentChecks } from "../rules/content";
+import {
+  type ConformanceTarget,
+  describeBeyondTarget,
+  describeConformanceTarget,
+  getWCAGCriterion,
+  isWithinConformanceTarget,
+  resolveConformanceTarget,
+  type WCAGVersion,
+} from "../rules/criteria";
+import { setFocusProbeEnabled } from "../rules/focus-probe";
+import { trackClickListeners } from "../rules/interaction";
+import { type KeyboardCheckResult, runKeyboardChecks } from "../rules/keyboard";
+import { createMotionTracker, type MotionTracker } from "../rules/motion";
+import {
+  runStructureChecks,
+  type StructureCheckResult,
+} from "../rules/structure";
+import { isHiddenFromAssistiveTechnology } from "../rules/visibility";
 import {
   autoFixWCAG22Results,
   convertToAccessibilityIssues,
@@ -51,6 +71,18 @@ export interface ScannerOptions {
   maxShadowDepth?: number;
 
   mutationDebounceMs?: number;
+
+  conformanceTarget?: Partial<ConformanceTarget>;
+
+  reportBeyondTarget?: boolean;
+
+  probeFocus?: boolean;
+
+  waitForMotion?: boolean;
+
+  checkPage?: boolean;
+
+  trackListeners?: boolean;
 }
 
 export interface ScanReport {
@@ -68,6 +100,10 @@ export interface ScanReport {
 
   unresolvedCount: number;
 
+  beyondTargetCount: number;
+
+  conformanceTarget: ConformanceTarget;
+
   bySeverity: Record<IssueSeverity, AccessibilityIssue[]>;
 
   byLevel: Record<WCAGLevel, AccessibilityIssue[]>;
@@ -79,6 +115,12 @@ export interface ScanReport {
   unknownARIAAttributes?: UnknownARIAAttribute[];
 
   wcag22Results?: WCAG22CheckResult[];
+
+  keyboardResults?: KeyboardCheckResult[];
+
+  contentResults?: ContentCheckResult[];
+
+  structureResults?: StructureCheckResult[];
 
   duration: number;
 
@@ -93,6 +135,41 @@ const defaultOptions: Required<ScannerOptions> = {
   logResults: true,
   maxShadowDepth: 10,
   mutationDebounceMs: AR_CONFIG.MUTATION_OBSERVER_DEBOUNCE_MILLISECONDS,
+  conformanceTarget: {},
+  reportBeyondTarget: true,
+  probeFocus: true,
+  waitForMotion: true,
+  checkPage: true,
+  trackListeners: true,
+};
+
+const applyConformanceTarget = (
+  issues: AccessibilityIssue[],
+  target: ConformanceTarget,
+  reportsBeyondTarget: boolean,
+): AccessibilityIssue[] => {
+  const kept: AccessibilityIssue[] = [];
+  for (const issue of issues) {
+    const version: WCAGVersion | undefined = getWCAGCriterion(
+      issue.wcagGuideline,
+    )?.introducedIn;
+    if (version) issue.wcagVersion = version;
+    if (isWithinConformanceTarget(issue.wcagGuideline, target)) {
+      kept.push(issue);
+      continue;
+    }
+    if (!reportsBeyondTarget) continue;
+    issue.severity = "Info";
+    issue.isBeyondTarget = true;
+    issue.recommendation = [
+      describeBeyondTarget(issue.wcagGuideline, target),
+      issue.recommendation ?? "",
+    ]
+      .filter(Boolean)
+      .join(" ");
+    kept.push(issue);
+  }
+  return kept;
 };
 
 const MUTATION_OBSERVER_OPTIONS: MutationObserverInit = {
@@ -132,6 +209,116 @@ const SEVERITY_COLORS: Record<IssueSeverity, string> = {
   Moderate: "#ef6c00",
   Minor: "#0277bd",
   Info: "#546e7a",
+};
+
+const MAX_RESCAN_BACKOFF_STEPS = 4 as const;
+const RESCAN_MAX_WAIT_FACTOR = 2 as const;
+const MOTION_SAMPLE_GAP_MS = 50 as const;
+const MOTION_SETTLE_POLL_MS = 100 as const;
+const MOTION_SETTLE_MAX_POLLS = 10 as const;
+const MOTION_SAMPLE_LIMIT = 400 as const;
+const BACKDROP_IMAGE_TIMEOUT_MS = 1500 as const;
+const ELEMENT_DESCRIPTION_MAX_LENGTH = 240 as const;
+const WCAG_PRINCIPLE_NAMES: Readonly<Record<string, string>> = {
+  "1": "Perceivable",
+  "2": "Operable",
+  "3": "Understandable",
+  "4": "Robust",
+};
+const HIDDEN_REFERENCE_NOTE =
+  "The element is hidden from assistive technology right now, so this matters once it is shown." as const;
+
+export const describeElement = (element: Element): string => {
+  const tagName: string = element.tagName.toLowerCase();
+  const attributes: string = Array.from(element.attributes)
+    .map((attribute: Attr): string =>
+      attribute.value === ""
+        ? attribute.name
+        : `${attribute.name}="${attribute.value}"`,
+    )
+    .join(" ");
+  const description: string = attributes
+    ? `<${tagName} ${attributes}>`
+    : `<${tagName}>`;
+  return description.length > ELEMENT_DESCRIPTION_MAX_LENGTH
+    ? `${description.slice(0, ELEMENT_DESCRIPTION_MAX_LENGTH)}...`
+    : description;
+};
+
+const logElements = (issue: AccessibilityIssue): void => {
+  const elements: Element[] = [
+    ...(issue.element ? [issue.element] : []),
+    ...(issue.relatedElements ?? []),
+  ];
+  elements.forEach((element: Element, index: number): void => {
+    console.log(
+      elements.length > 1
+        ? `%cElement ${index + 1} of ${elements.length}:`
+        : "%cElement:",
+      "font-style:italic;",
+      element,
+    );
+  });
+};
+
+const hasRunningTransitions = (root: Element | Document): boolean => {
+  const owner: Document | null =
+    root instanceof Document ? root : root.ownerDocument;
+  if (
+    !owner ||
+    typeof owner.getAnimations !== "function" ||
+    typeof CSSTransition === "undefined"
+  ) {
+    return false;
+  }
+  return owner
+    .getAnimations()
+    .some(
+      (animation: Animation): boolean =>
+        animation instanceof CSSTransition && animation.playState === "running",
+    );
+};
+
+const MOTION_SELECTOR =
+  'a[href], button, input:not([type="hidden"]), select, textarea, [role="button"], [role="link"], [tabindex]' as const;
+
+const readTargetPositions = (root: Element | Document): string => {
+  const offsetX: number = window.scrollX || 0;
+  const offsetY: number = window.scrollY || 0;
+  return Array.from(root.querySelectorAll(MOTION_SELECTOR))
+    .slice(0, MOTION_SAMPLE_LIMIT)
+    .map((element: Element): string => {
+      const rect: DOMRect = element.getBoundingClientRect();
+      return `${Math.round(rect.left + offsetX)},${Math.round(rect.top + offsetY)}`;
+    })
+    .join(";");
+};
+
+const hasLayout = (root: Element | Document): boolean => {
+  const owner: Document | null =
+    root instanceof Document ? root : root.ownerDocument;
+  if (!owner?.documentElement) return false;
+  const rect: DOMRect = owner.documentElement.getBoundingClientRect();
+  return rect.width > 0 && rect.height > 0;
+};
+
+const pause = (ms: number): Promise<void> =>
+  new Promise<void>((resolve: () => void): void => {
+    setTimeout(resolve, ms);
+  });
+
+const waitForMotionToSettle = async (
+  root: Element | Document,
+): Promise<void> => {
+  if (!hasLayout(root)) return;
+  for (let poll: number = 0; poll < MOTION_SETTLE_MAX_POLLS; poll++) {
+    const before: string = readTargetPositions(root);
+    await pause(MOTION_SAMPLE_GAP_MS);
+    if (!hasRunningTransitions(root) && readTargetPositions(root) === before) {
+      return;
+    }
+    await pause(MOTION_SETTLE_POLL_MS);
+  }
 };
 
 let issuesLog: AccessibilityIssue[] = [];
@@ -496,9 +683,17 @@ export class AccessibilityScanner {
   private hasScanned: boolean = false;
   private fixedHistory: AccessibilityIssue[] = [];
   private lastScanMs: number = 0;
+  private quietRescans: number = 0;
+  private requestRescan: (() => void) | null = null;
+  private motionTracker: MotionTracker = createMotionTracker({
+    onMotion: (): void => {
+      this.requestRescan?.();
+    },
+  });
 
   constructor(options: ScannerOptions = {}) {
     this.options = { ...defaultOptions, ...options };
+    if (this.options.trackListeners) trackClickListeners();
   }
 
   getIssues(): AccessibilityIssue[] {
@@ -513,8 +708,13 @@ export class AccessibilityScanner {
     root: Element | Document,
     isRescan: boolean,
   ): Promise<ScanReport> {
+    if (this.options.waitForMotion) await waitForMotionToSettle(root);
+    setFocusProbeEnabled(this.options.probeFocus);
     const startTime: number = performance.now();
-    const collected: AccessibilityIssue[] = [];
+    const gathered: AccessibilityIssue[] = [];
+    const target: ConformanceTarget = resolveConformanceTarget(
+      this.options.conformanceTarget,
+    );
 
     const report: ScanReport = {
       issues: [],
@@ -524,6 +724,8 @@ export class AccessibilityScanner {
       totalIssues: 0,
       autoFixedCount: 0,
       unresolvedCount: 0,
+      beyondTargetCount: 0,
+      conformanceTarget: target,
       bySeverity: {
         Critical: [],
         Moderate: [],
@@ -562,13 +764,17 @@ export class AccessibilityScanner {
       this.options.includeShadowDOM,
     );
 
-    this.collectARIAReferenceIssues(report.ariaValidation, collected);
+    this.collectARIAReferenceIssues(report.ariaValidation, gathered);
 
-    this.collectUnknownARIAAttributes(root, report, collected);
+    this.collectUnknownARIAAttributes(root, report, gathered);
 
-    report.wcag22Results = runWCAG22Checks(root, this.options.includeShadowDOM);
+    report.wcag22Results = await this.runTargetChecks(root);
+    const targetResults: WCAG22CheckResult[] = report.wcag22Results.filter(
+      (result: WCAG22CheckResult): boolean =>
+        isWithinConformanceTarget(result.wcagGuideline, target),
+    );
     if (this.options.autoFix) {
-      autoFixWCAG22Results(report.wcag22Results, {
+      autoFixWCAG22Results(targetResults, {
         includeAAA: this.options.autoFixAAA,
         targetSize: this.options.autoFixTargetSize,
       });
@@ -577,7 +783,7 @@ export class AccessibilityScanner {
       convertToAccessibilityIssues(report.wcag22Results);
 
     for (const issue of wcag22Issues) {
-      collected.push(
+      gathered.push(
         createIssue(
           issue.severity,
           issue.message,
@@ -592,7 +798,40 @@ export class AccessibilityScanner {
       );
     }
 
-    if (this.options.logResults) {
+    report.keyboardResults = runKeyboardChecks(
+      root,
+      this.options.includeShadowDOM,
+    );
+    report.contentResults = await this.runContentChecksWithImages(root);
+    report.structureResults = this.runStructure(root);
+    this.collectCheckIssues(
+      [
+        ...report.keyboardResults,
+        ...report.contentResults,
+        ...report.structureResults,
+      ],
+      gathered,
+    );
+
+    const collected: AccessibilityIssue[] = applyConformanceTarget(
+      gathered,
+      target,
+      this.options.reportBeyondTarget,
+    );
+
+    const changes: {
+      newIssues: AccessibilityIssue[];
+      resolvedIssues: AccessibilityIssue[];
+    } = compareIssues(this.hasScanned ? this.issues : [], collected);
+    const isRepeatedQuietRescan: boolean =
+      isRescan &&
+      this.quietRescans > 0 &&
+      changes.newIssues.length === 0 &&
+      changes.resolvedIssues.length === 0;
+    const logsResults: boolean =
+      this.options.logResults && !isRepeatedQuietRescan;
+
+    if (logsResults) {
       const summary: {
         total: number;
         passed: number;
@@ -600,13 +839,13 @@ export class AccessibilityScanner {
         targetSizeIssues: number;
         focusVisibleIssues: number;
         focusAppearanceIssues: number;
-      } = getWCAG22Summary(report.wcag22Results);
-      const fixed: number = report.wcag22Results.filter(
+      } = getWCAG22Summary(targetResults);
+      const fixed: number = targetResults.filter(
         (r: WCAG22CheckResult): boolean => !r.passed && r.isAutofixed === true,
       ).length;
       const open: number = summary.failed - fixed;
       console.log(
-        `%c[WCAG 2.2] ${summary.total} element checks: ${summary.passed} passed, ${fixed} fixed, ${open} still failing`,
+        `%c[${describeConformanceTarget(target)}] ${summary.total} element checks: ${summary.passed} passed, ${fixed} fixed, ${open} still failing`,
         open > 0 ? "color: #c62828" : "color: #2e7d32",
       );
 
@@ -627,10 +866,6 @@ export class AccessibilityScanner {
       }
     }
 
-    const changes: {
-      newIssues: AccessibilityIssue[];
-      resolvedIssues: AccessibilityIssue[];
-    } = compareIssues(this.hasScanned ? this.issues : [], collected);
     this.issues = collected;
     this.hasScanned = true;
     issuesLog = collected.map(cloneIssue);
@@ -653,8 +888,12 @@ export class AccessibilityScanner {
       (i: AccessibilityIssue): boolean => i.isAutofixed === true,
     );
     report.autoFixedCount = report.autoFixedIssues.length;
+    report.beyondTargetCount = report.issues.filter(
+      (i: AccessibilityIssue): boolean => i.isBeyondTarget === true,
+    ).length;
     report.unresolvedCount = report.issues.filter(
-      (i: AccessibilityIssue): boolean => !i.isAutofixed,
+      (i: AccessibilityIssue): boolean =>
+        !i.isAutofixed && i.isBeyondTarget !== true,
     ).length;
 
     for (const issue of report.issues) {
@@ -669,7 +908,7 @@ export class AccessibilityScanner {
     report.duration = performance.now() - startTime;
     this.lastScanMs = report.duration;
 
-    if (this.options.logResults) {
+    if (logsResults) {
       if (isRescan) {
         this.logChangeReport(report);
       } else {
@@ -678,6 +917,64 @@ export class AccessibilityScanner {
     }
 
     return report;
+  }
+
+  private collectCheckIssues(
+    results: KeyboardCheckResult[],
+    gathered: AccessibilityIssue[],
+  ): void {
+    for (const result of results) {
+      if (result.passed) continue;
+      const issue: AccessibilityIssue = createIssue(
+        result.severity,
+        result.message,
+        result.element,
+        result.recommendation,
+        WCAG_PRINCIPLE_NAMES[result.wcagGuideline.charAt(0)],
+        result.wcagGuideline,
+        false,
+        result.wcagLevel,
+      );
+      if (result.relatedElements) {
+        issue.relatedElements = result.relatedElements;
+      }
+      gathered.push(issue);
+    }
+  }
+
+  private runStructure(root: Element | Document): StructureCheckResult[] {
+    return [
+      ...runStructureChecks(
+        root,
+        this.options.includeShadowDOM,
+        this.options.checkPage,
+      ),
+      ...this.motionTracker.check(root),
+    ];
+  }
+
+  private async runContentChecksWithImages(
+    root: Element | Document,
+  ): Promise<ContentCheckResult[]> {
+    const results: ContentCheckResult[] = runContentChecks(
+      root,
+      this.options.includeShadowDOM,
+    );
+    return (await waitForBackdropImages(BACKDROP_IMAGE_TIMEOUT_MS))
+      ? runContentChecks(root, this.options.includeShadowDOM)
+      : results;
+  }
+
+  private async runTargetChecks(
+    root: Element | Document,
+  ): Promise<WCAG22CheckResult[]> {
+    const results: WCAG22CheckResult[] = runWCAG22Checks(
+      root,
+      this.options.includeShadowDOM,
+    );
+    return (await waitForBackdropImages(BACKDROP_IMAGE_TIMEOUT_MS))
+      ? runWCAG22Checks(root, this.options.includeShadowDOM)
+      : results;
   }
 
   private rememberFixes(fixed: AccessibilityIssue[]): void {
@@ -715,6 +1012,13 @@ export class AccessibilityScanner {
       "font-weight:bold;color:red;",
       `font-weight:normal;color:${openTotal > 0 ? "red" : "green"};`,
     );
+    if (report.beyondTargetCount > 0) {
+      console.log(
+        `%cBeyond ${describeConformanceTarget(report.conformanceTarget)}: %c${report.beyondTargetCount} (listed as Info, not counted as open, not auto-fixed)`,
+        "font-weight:bold;color:#546e7a;",
+        "font-weight:normal;color:#546e7a;",
+      );
+    }
     console.log(
       `%cScan Duration: %c${report.duration.toFixed(2)}ms`,
       "font-weight:bold;",
@@ -760,8 +1064,7 @@ export class AccessibilityScanner {
     );
     for (const issue of issues) {
       console.log(`%cFound: %c${issue.message}`, "font-weight:bold;", "");
-      if (issue.element)
-        console.log("%cElement:", "font-style:italic;", issue.element);
+      logElements(issue);
       if (issue.wcagGuideline)
         console.log(
           `%cWCAG: %c${issue.wcagGuideline} (${issue.wcagLevel})`,
@@ -806,12 +1109,15 @@ export class AccessibilityScanner {
           result.attribute === "aria-activedescendant") &&
         result.missingIds.length > 0 &&
         result.unreachableIds.length === 0;
+      const isHiddenReference: boolean =
+        fix === null && isHiddenFromAssistiveTechnology(result.element);
       collected.push(
         createIssue(
-          isCollapsedPopupReference ? "Minor" : "Moderate",
+          isCollapsedPopupReference || isHiddenReference ? "Minor" : "Moderate",
           result.errorMessage || `Invalid ARIA reference: ${result.attribute}`,
           result.element,
           [
+            isHiddenReference ? HIDDEN_REFERENCE_NOTE : "",
             result.missingIds.length > 0
               ? `Ensure the element with id="${result.missingIds.join(", ")}" exists in the DOM.`
               : "",
@@ -885,8 +1191,7 @@ export class AccessibilityScanner {
 
         for (const issue of issues) {
           console.log(`%cMessage: %c${issue.message}`, "font-weight:bold;", "");
-          if (issue.element)
-            console.log("%cElement:", "font-style:italic;", issue.element);
+          logElements(issue);
           if (issue.recommendation)
             console.log(
               `%cRecommendation: %c${issue.recommendation}`,
@@ -950,22 +1255,43 @@ export class AccessibilityScanner {
     this.clearShadowAttachListener();
 
     let isScanning: boolean = false;
+    let pendingSince: number = 0;
+    this.quietRescans = 0;
 
     const scheduleRescan = (): void => {
+      const now: number = performance.now();
+      if (this.mutationDebounceTimeout === null) pendingSince = now;
       this.clearMutationDebounce();
+
+      const backoffSteps: number = Math.min(
+        Math.max(this.quietRescans - 1, 0),
+        MAX_RESCAN_BACKOFF_STEPS,
+      );
+      const settleMs: number =
+        Math.max(this.options.mutationDebounceMs, this.lastScanMs * 3) *
+        2 ** backoffSteps;
+      const latestStart: number =
+        pendingSince + settleMs * RESCAN_MAX_WAIT_FACTOR;
 
       this.mutationDebounceTimeout = setTimeout(
         async (): Promise<void> => {
           this.mutationDebounceTimeout = null;
-          console.warn(
-            "%cDOM has changed. Re-running accessibility scan...",
-            "color:orange;font-weight:bold;",
-          );
+          if (this.quietRescans === 0) {
+            console.warn(
+              "%cDOM has changed. Re-running accessibility scan...",
+              "color:orange;font-weight:bold;",
+            );
+          }
           observer.disconnect();
           isScanning = true;
           let report: ScanReport;
           try {
             report = await this.runScan(root, true);
+            this.quietRescans =
+              report.newIssues.length === 0 &&
+              report.resolvedIssues.length === 0
+                ? this.quietRescans + 1
+                : 0;
           } finally {
             isScanning = false;
             if (this.mutationObserver === observer) {
@@ -976,11 +1302,12 @@ export class AccessibilityScanner {
             callback(report);
           }
         },
-        Math.max(this.options.mutationDebounceMs, this.lastScanMs * 3),
+        Math.max(0, Math.min(now + settleMs, latestStart) - now),
       );
     };
 
     const observer: MutationObserver = new MutationObserver(scheduleRescan);
+    this.requestRescan = scheduleRescan;
 
     this.mutationObserver = observer;
     this.attachMutationObserver(observer, root);
@@ -1005,6 +1332,8 @@ export class AccessibilityScanner {
   }
 
   disconnectMutationObserver(): void {
+    this.quietRescans = 0;
+    this.requestRescan = null;
     this.clearMutationDebounce();
     this.clearShadowAttachListener();
     if (this.mutationObserver) {

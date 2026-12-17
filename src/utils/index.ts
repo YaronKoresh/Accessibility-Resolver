@@ -20,6 +20,8 @@ export type RGBAColor = [number, number, number, number];
 
 export type HSLColor = [number, number, number];
 
+import type { WCAGVersion } from "../rules/criteria";
+
 export type IssueSeverity = "Critical" | "Moderate" | "Minor" | "Info";
 
 export type WCAGLevel = "A" | "AA" | "AAA" | "User";
@@ -28,10 +30,13 @@ export interface AccessibilityIssue {
   severity: IssueSeverity;
   message: string;
   element?: Element | null;
+  relatedElements?: Element[];
   recommendation?: string;
   wcagPrinciple?: string;
   wcagGuideline?: string;
   wcagLevel?: WCAGLevel;
+  wcagVersion?: WCAGVersion;
+  isBeyondTarget?: boolean;
   isAutofixed: boolean;
   fix?: AutoFixRecord;
   timestamp: number;

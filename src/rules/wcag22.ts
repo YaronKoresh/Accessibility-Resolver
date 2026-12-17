@@ -8,12 +8,13 @@ import {
   captureElementFix,
   cloneAutoFixRecord,
   getContrastRatioBetweenColors,
-  getEffectiveBackgroundColorOfElement,
   parseCssColorString,
   revertElementChanges,
   type RGBAColor,
 } from "../utils";
 
+import { type Backdrop, getBackdrop } from "./backdrop";
+import { type FocusProbeResult, probeFocus } from "./focus-probe";
 import {
   type FocusedStyle,
   type FocusIndicatorState,
@@ -21,6 +22,14 @@ import {
   getFocusIndicatorState,
   withStyleCache,
 } from "./focus-style";
+import {
+  type BoxRect,
+  computeElementRendered,
+  getComposedParent,
+  getPointerTarget,
+  isKeyboardFocusable,
+  type PointerTarget,
+} from "./visibility";
 
 export interface TargetSizeMeasurements {
   width: number;
@@ -77,9 +86,42 @@ export interface FocusAppearanceCheckResult extends Omit<
   measurements?: FocusAppearanceMeasurements;
 }
 
+const NOT_A_POINTER_TARGET_MESSAGES: Readonly<
+  Record<Exclude<PointerTarget["state"], "visible">, string>
+> = {
+  empty:
+    "Target has no rendered box, so the minimum target size does not apply",
+  clipped:
+    "Target is fully clipped by an overflow container, so the minimum target size does not apply",
+};
+
+const targetSizeNotApplicable = (
+  element: Element,
+  target: PointerTarget,
+  state: Exclude<PointerTarget["state"], "visible">,
+): TargetSizeCheckResult => ({
+  passed: true,
+  element,
+  criterion: "Target Size (Minimum)",
+  wcagGuideline: "2.5.8",
+  wcagLevel: "AA",
+  message: NOT_A_POINTER_TARGET_MESSAGES[state],
+  measurements: {
+    width: target.rect.width,
+    height: target.rect.height,
+    minRequired: AR_CONFIG.WCAG_22_MIN_TARGET_SIZE_PX,
+    area: target.rect.width * target.rect.height,
+    isCircular: false,
+  },
+});
+
 export const checkTargetSize = (element: Element): TargetSizeCheckResult => {
   const minSize = AR_CONFIG.WCAG_22_MIN_TARGET_SIZE_PX;
-  const rect: DOMRect = element.getBoundingClientRect();
+  const target: PointerTarget = pointerTargetOf(element);
+  if (target.state !== "visible") {
+    return targetSizeNotApplicable(element, target, target.state);
+  }
+  const rect: BoxRect = target.rect;
   const computedStyle: CSSStyleDeclaration = window.getComputedStyle(element);
 
   const width: number = rect.width;
@@ -136,7 +178,7 @@ interface TargetSpacing {
   clearsNeighbours: boolean;
 }
 
-const distanceToRect = (x: number, y: number, rect: DOMRect): number =>
+const distanceToRect = (x: number, y: number, rect: BoxRect): number =>
   Math.hypot(
     Math.max(rect.left - x, 0, x - rect.right),
     Math.max(rect.top - y, 0, y - rect.bottom),
@@ -145,7 +187,8 @@ const distanceToRect = (x: number, y: number, rect: DOMRect): number =>
 const measureTargetSpacing = (element: Element): TargetSpacing => {
   const minSize: number = AR_CONFIG.WCAG_22_MIN_TARGET_SIZE_PX;
   const radius: number = minSize / 2;
-  const rect: DOMRect = element.getBoundingClientRect();
+  const target: PointerTarget = pointerTargetOf(element);
+  const rect: BoxRect = target.rect;
   const centerX: number = rect.left + rect.width / 2;
   const centerY: number = rect.top + rect.height / 2;
   let minSpacing: number = Infinity;
@@ -168,7 +211,10 @@ const measureTargetSpacing = (element: Element): TargetSpacing => {
     if (sibling.contains(element) || element.contains(sibling)) continue;
     if (!isElementRendered(sibling)) continue;
 
-    const siblingRect: DOMRect = sibling.getBoundingClientRect();
+    const siblingTarget: PointerTarget = pointerTargetOf(sibling);
+    if (siblingTarget.state !== "visible") continue;
+    if (siblingTarget.isViewportFixed !== target.isViewportFixed) continue;
+    const siblingRect: BoxRect = siblingTarget.rect;
 
     const horizontalGap: number = Math.max(
       siblingRect.left - rect.right,
@@ -284,10 +330,45 @@ const cssLengthToPx = (value: string, element: Element): number => {
   return amount;
 };
 
+const getOutlineBackdrop = (
+  element: Element,
+  outlineOffset: number,
+): Backdrop => {
+  const parent: Element | null = getComposedParent(element);
+  return getBackdrop(outlineOffset >= 0 && parent ? parent : element, element);
+};
+
+const lowestContrast = (color: RGBAColor, backdrop: Backdrop): number =>
+  Math.min(
+    ...backdrop.colors.map((background: RGBAColor): number =>
+      getContrastRatioBetweenColors(blendColors(color, background), background),
+    ),
+  );
+
+const describeImageBackdrop = (backdrop: Backdrop): string => {
+  if (!backdrop.hasImage) return "";
+  return backdrop.isImageMeasured
+    ? " Measured against the darkest and lightest colors of the background image or gradient behind the indicator."
+    : " The background image behind the indicator could not be read, so the contrast was measured against the background color under it. Check it by eye.";
+};
+
 export const checkFocusAppearance = (
   element: Element,
 ): FocusAppearanceCheckResult => {
-  const focusedStyle: FocusedStyle = getFocusedStyle(element);
+  const declared: FocusAppearanceCheckResult = measureFocusAppearance(
+    element,
+    getFocusedStyle(element),
+  );
+  if (declared.passed) return declared;
+  const probe: FocusProbeResult | null = probeFocus(element);
+  if (!probe || !probe.hasOutline) return declared;
+  return measureFocusAppearance(element, { ...probe, fromFocusRule: true });
+};
+
+const measureFocusAppearance = (
+  element: Element,
+  focusedStyle: FocusedStyle,
+): FocusAppearanceCheckResult => {
   const rect: DOMRect = element.getBoundingClientRect();
 
   const outlineWidth: number = cssLengthToPx(
@@ -308,14 +389,17 @@ export const checkFocusAppearance = (
   const focusIndicatorArea: number =
     outlineWidth > 0 ? perimeter * outlineWidth : 0;
 
+  const backdrop: Backdrop = getOutlineBackdrop(element, outlineOffset);
   let contrastRatio: number = 0;
   if (outlineColor && outlineColor !== "transparent") {
-    const bgColor: RGBAColor = getEffectiveBackgroundColorOfElement(element);
-    const outlineRgba: RGBAColor = blendColors(
-      parseCssColorString(outlineColor),
-      bgColor,
+    contrastRatio = lowestContrast(
+      parseCssColorString(
+        outlineColor.trim().toLowerCase() === "currentcolor"
+          ? window.getComputedStyle(element).color
+          : outlineColor,
+      ),
+      backdrop,
     );
-    contrastRatio = getContrastRatioBetweenColors(outlineRgba, bgColor);
   }
 
   const boxShadow: string = focusedStyle.boxShadow;
@@ -330,8 +414,13 @@ export const checkFocusAppearance = (
   const meetsContrast: boolean =
     contrastRatio >= AR_CONFIG.WCAG_22_FOCUS_INDICATOR_MIN_CONTRAST;
 
+  const indicatorState: FocusIndicatorState = focusIndicatorStateOf(element);
+  const isIndicatorRemoved: boolean =
+    indicatorState.outlineSuppressed && !indicatorState.hasReplacement;
+
   const hasFocusIndicator: boolean =
-    (outlineStyle !== "none" && outlineWidth > 0) || hasBoxShadowIndicator;
+    !isIndicatorRemoved &&
+    ((outlineStyle !== "none" && outlineWidth > 0) || hasBoxShadowIndicator);
 
   const passed: boolean = hasFocusIndicator && meetsMinArea && meetsContrast;
 
@@ -351,7 +440,7 @@ export const checkFocusAppearance = (
       : !hasFocusIndicator
         ? "Add a visible focus indicator using outline or box-shadow. The indicator should be at least 2px thick with 3:1 contrast."
         : !meetsContrast
-          ? `Increase focus indicator contrast to at least 3:1 (current: ${contrastRatio.toFixed(2)}:1)`
+          ? `Increase focus indicator contrast to at least 3:1 (current: ${contrastRatio.toFixed(2)}:1).${describeImageBackdrop(backdrop)}`
           : "Increase focus indicator thickness to at least 2 CSS pixels.",
     measurements: {
       outlineWidth,
@@ -366,7 +455,7 @@ export const checkFocusAppearance = (
 };
 
 export const checkFocusVisible = (element: Element): WCAG22CheckResult => {
-  const state: FocusIndicatorState = getFocusIndicatorState(element);
+  const state: FocusIndicatorState = focusIndicatorStateOf(element);
   const passed: boolean = !state.outlineSuppressed || state.hasReplacement;
 
   return {
@@ -392,6 +481,8 @@ const FOCUS_VARIANT_DEFAULT = "true" as const;
 const FOCUS_VARIANT_LIGHT = "light" as const;
 const FOCUS_VARIANT_DARK = "dark" as const;
 
+const FOCUS_FIX_OUTLINE_OFFSET_PX = 2 as const;
+
 const FOCUS_VARIANT_COLORS: ReadonlyArray<[string, string]> = [
   [FOCUS_VARIANT_DEFAULT, "#0056b3"],
   [FOCUS_VARIANT_LIGHT, "#ffffff"],
@@ -399,14 +490,14 @@ const FOCUS_VARIANT_COLORS: ReadonlyArray<[string, string]> = [
 ];
 
 const pickFocusVariant = (element: Element): string => {
-  const background: RGBAColor = getEffectiveBackgroundColorOfElement(element);
+  const backdrop: Backdrop = getOutlineBackdrop(
+    element,
+    FOCUS_FIX_OUTLINE_OFFSET_PX,
+  );
   let best: string = FOCUS_VARIANT_DEFAULT;
   let bestRatio: number = 0;
   for (const [variant, color] of FOCUS_VARIANT_COLORS) {
-    const ratio: number = getContrastRatioBetweenColors(
-      parseCssColorString(color),
-      background,
-    );
+    const ratio: number = lowestContrast(parseCssColorString(color), backdrop);
     if (ratio >= AR_CONFIG.WCAG_22_FOCUS_INDICATOR_MIN_CONTRAST) return variant;
     if (ratio > bestRatio) {
       best = variant;
@@ -474,7 +565,7 @@ const ensureFocusFixStyle = (
   style.textContent = `
         [${FOCUS_FIX_ATTRIBUTE}]:focus-visible {
           outline: 3px solid #0056b3 !important;
-          outline-offset: 2px !important;
+          outline-offset: ${FOCUS_FIX_OUTLINE_OFFSET_PX}px !important;
           box-shadow: 0 0 0 4px rgba(0, 86, 179, 0.25) !important;
         }
         [${FOCUS_FIX_ATTRIBUTE}="${FOCUS_VARIANT_LIGHT}"]:focus-visible {
@@ -670,21 +761,56 @@ let neighbourCache: WeakMap<ParentNode, Element[]> = new WeakMap<
   ParentNode,
   Element[]
 >();
+let pointerTargetCache: WeakMap<Element, PointerTarget> = new WeakMap<
+  Element,
+  PointerTarget
+>();
+
+let focusIndicatorStateCache: WeakMap<Element, FocusIndicatorState> =
+  new WeakMap<Element, FocusIndicatorState>();
+
+const resetScanCaches = (): void => {
+  renderedCache = new WeakMap<Element, boolean>();
+  neighbourCache = new WeakMap<ParentNode, Element[]>();
+  pointerTargetCache = new WeakMap<Element, PointerTarget>();
+  focusIndicatorStateCache = new WeakMap<Element, FocusIndicatorState>();
+};
+
+const readFocusIndicatorState = (element: Element): FocusIndicatorState => {
+  const state: FocusIndicatorState = getFocusIndicatorState(element);
+  if (!state.outlineSuppressed || state.hasReplacement) return state;
+  return probeFocus(element)?.hasIndicator
+    ? { ...state, hasReplacement: true }
+    : state;
+};
+
+const focusIndicatorStateOf = (element: Element): FocusIndicatorState => {
+  if (scanCacheDepth === 0) return readFocusIndicatorState(element);
+  const known: FocusIndicatorState | undefined =
+    focusIndicatorStateCache.get(element);
+  if (known) return known;
+  const state: FocusIndicatorState = readFocusIndicatorState(element);
+  focusIndicatorStateCache.set(element, state);
+  return state;
+};
+
+const pointerTargetOf = (element: Element): PointerTarget => {
+  if (scanCacheDepth === 0) return getPointerTarget(element);
+  const known: PointerTarget | undefined = pointerTargetCache.get(element);
+  if (known) return known;
+  const target: PointerTarget = getPointerTarget(element);
+  pointerTargetCache.set(element, target);
+  return target;
+};
 
 const withScanCache = <T>(run: () => T): T => {
-  if (scanCacheDepth === 0) {
-    renderedCache = new WeakMap<Element, boolean>();
-    neighbourCache = new WeakMap<ParentNode, Element[]>();
-  }
+  if (scanCacheDepth === 0) resetScanCaches();
   scanCacheDepth += 1;
   try {
     return run();
   } finally {
     scanCacheDepth -= 1;
-    if (scanCacheDepth === 0) {
-      renderedCache = new WeakMap<Element, boolean>();
-      neighbourCache = new WeakMap<ParentNode, Element[]>();
-    }
+    if (scanCacheDepth === 0) resetScanCaches();
   }
 };
 
@@ -697,32 +823,6 @@ const isElementRendered = (element: Element): boolean => {
     return rendered;
   }
   return computeElementRendered(element);
-};
-
-const computeElementRendered = (element: Element): boolean => {
-  const ownStyle: CSSStyleDeclaration = window.getComputedStyle(element);
-  if (ownStyle.visibility === "hidden" || ownStyle.visibility === "collapse") {
-    return false;
-  }
-
-  let node: Element | null = element;
-  while (node) {
-    if (window.getComputedStyle(node).display === "none") {
-      return false;
-    }
-
-    if (node.parentElement) {
-      node = node.parentElement;
-    } else {
-      const rootNode: Node = node.getRootNode();
-      node =
-        typeof ShadowRoot !== "undefined" && rootNode instanceof ShadowRoot
-          ? rootNode.host
-          : null;
-    }
-  }
-
-  return true;
 };
 
 const collectWCAG22Results = (
@@ -748,6 +848,8 @@ const collectWCAG22Results = (
     }
 
     results.push(checkTargetSize(element));
+
+    if (!isKeyboardFocusable(element)) continue;
 
     results.push(checkFocusVisible(element));
 

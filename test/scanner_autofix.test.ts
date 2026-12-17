@@ -57,6 +57,7 @@ describe("AccessibilityScanner autoFix option", () => {
 
   it("fixes failing target size and focus checks when autoFix is true", async (): Promise<void> => {
     const scanner: AccessibilityScanner = new AccessibilityScanner({
+      checkPage: false,
       autoFix: true,
       autoFixAAA: true,
       logResults: false,
@@ -74,6 +75,7 @@ describe("AccessibilityScanner autoFix option", () => {
 
   it("leaves level AAA focus appearance failures open when autoFixAAA is false", async (): Promise<void> => {
     const scanner: AccessibilityScanner = new AccessibilityScanner({
+      checkPage: false,
       autoFixAAA: false,
       logResults: false,
     });
@@ -90,6 +92,7 @@ describe("AccessibilityScanner autoFix option", () => {
 
   it("only reports and changes nothing when autoFix is false", async (): Promise<void> => {
     const scanner: AccessibilityScanner = new AccessibilityScanner({
+      checkPage: false,
       autoFix: false,
       logResults: false,
     });
@@ -128,6 +131,7 @@ describe("autoFixAAA default", (): void => {
   it("fixes level AAA focus appearance failures when no option is given", async (): Promise<void> => {
     document.body.innerHTML = "<button id='plain'>Next</button>";
     const scanner: AccessibilityScanner = new AccessibilityScanner({
+      checkPage: false,
       logResults: false,
     });
     await scanner.scan();
