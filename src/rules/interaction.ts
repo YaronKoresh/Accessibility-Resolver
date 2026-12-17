@@ -1,6 +1,6 @@
 import { cleanText } from "./accname";
 import { describeElementTag, type Finding, tagOf } from "./findings";
-import { getComposedParent } from "./visibility";
+import { getComposedParent, getPointerTarget } from "./visibility";
 
 const INTERACTIVE_ROLES: ReadonlySet<string> = new Set<string>([
   "button",
@@ -285,12 +285,23 @@ const SIGNAL_REASONS: Readonly<Record<Exclude<ClickSignal, null>, string>> = {
   cursor: "shows a pointer cursor",
 };
 
+const hasNoBoxToClick = (element: Element): boolean => {
+  const page: DOMRect =
+    element.ownerDocument.documentElement.getBoundingClientRect();
+  return (
+    page.width > 0 &&
+    page.height > 0 &&
+    getPointerTarget(element).state === "empty"
+  );
+};
+
 export const keyboardFindings = (element: Element): Finding[] => {
   if (element.matches(POINTER_EXEMPT_SELECTOR)) return [];
   if (element.getAttribute("aria-disabled") === "true") return [];
   if (isKeyboardOperable(element)) return [];
   const signal: ClickSignal = getClickSignal(element);
   if (!signal) return [];
+  if (hasNoBoxToClick(element)) return [];
   const isCertain: boolean = signal !== "cursor";
   return [
     {

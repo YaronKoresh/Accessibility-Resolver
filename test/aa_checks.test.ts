@@ -209,6 +209,28 @@ describe("clickable elements the keyboard cannot reach", (): void => {
     expect(signalOf("<div id='t'>Open</div>", listen)).toBe("listener");
   });
 
+  it("skips a clickable element that has no box to click", (): void => {
+    document.body.innerHTML =
+      "<main><h1>Page</h1><span id='veil' onclick='void 0'></span><span id='icon' onclick='void 0'></span></main>";
+    document.getElementById("veil")!.getBoundingClientRect = (): DOMRect =>
+      ({
+        left: 0,
+        top: 0,
+        right: 300,
+        bottom: 0,
+        width: 300,
+        height: 0,
+      }) as DOMRect;
+    expect(
+      runStructureChecks(document)
+        .filter(
+          (result: KeyboardCheckResult): boolean =>
+            !result.passed && result.wcagGuideline === "2.1.1",
+        )
+        .map((result: KeyboardCheckResult): string => result.element.id),
+    ).toEqual(["icon"]);
+  });
+
   it("ignores an onclick property that does nothing", (): void => {
     expect(
       signalOf("<div id='t'>Text</div>", (element: HTMLElement): void => {

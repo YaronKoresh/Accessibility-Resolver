@@ -3880,12 +3880,17 @@ var SIGNAL_REASONS = {
   attribute: "has a click behaviour attribute",
   cursor: "shows a pointer cursor"
 };
+var hasNoBoxToClick = (element) => {
+  const page = element.ownerDocument.documentElement.getBoundingClientRect();
+  return page.width > 0 && page.height > 0 && getPointerTarget(element).state === "empty";
+};
 var keyboardFindings = (element) => {
   if (element.matches(POINTER_EXEMPT_SELECTOR)) return [];
   if (element.getAttribute("aria-disabled") === "true") return [];
   if (isKeyboardOperable(element)) return [];
   const signal = getClickSignal(element);
   if (!signal) return [];
+  if (hasNoBoxToClick(element)) return [];
   const isCertain = signal !== "cursor";
   return [
     {
