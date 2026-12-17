@@ -234,11 +234,28 @@ export const getClickSignal = (element: Element): ClickSignal => {
   return startsPointerCursor(element) ? "cursor" : null;
 };
 
+const holdsOperable = (element: Element): boolean =>
+  element.matches(OPERABLE_SELECTOR) ||
+  element.querySelector(OPERABLE_SELECTOR) !== null;
+
+const hasOperableInFlatTree = (element: Element): boolean => {
+  if (element.shadowRoot?.querySelector(OPERABLE_SELECTOR)) return true;
+  const slot: Partial<HTMLSlotElement> = element as Partial<HTMLSlotElement>;
+  if (typeof slot.assignedNodes !== "function") return false;
+  return slot
+    .assignedNodes({ flatten: true })
+    .some(
+      (node: Node): boolean =>
+        node.nodeType === 1 && holdsOperable(node as Element),
+    );
+};
+
 const isKeyboardOperable = (element: Element): boolean =>
   element.hasAttribute("tabindex") ||
   element.matches(NATIVE_FOCUSABLE_SELECTOR) ||
   element.closest(OPERABLE_SELECTOR) !== null ||
-  element.querySelector(OPERABLE_SELECTOR) !== null;
+  element.querySelector(OPERABLE_SELECTOR) !== null ||
+  hasOperableInFlatTree(element);
 
 const SIGNAL_REASONS: Readonly<Record<Exclude<ClickSignal, null>, string>> = {
   onclick: "has an onclick handler",

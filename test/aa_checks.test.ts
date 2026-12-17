@@ -174,6 +174,24 @@ describe("clickable elements the keyboard cannot reach", (): void => {
     }).not.toThrow();
   });
 
+  it("accepts a clickable slot or shadow host that holds a button", (): void => {
+    document.body.innerHTML =
+      "<main><h1>Page</h1><div id='menu'><button slot='toggle'>Open</button></div><div id='widget'></div></main>";
+    const menu: ShadowRoot = document
+      .getElementById("menu")!
+      .attachShadow({ mode: "open" });
+    menu.innerHTML = "<slot name='toggle' onclick='void 0'></slot>";
+    const widget: HTMLElement = document.getElementById("widget")!;
+    widget.attachShadow({ mode: "open" }).innerHTML = "<button>Go</button>";
+    widget.setAttribute("onclick", "void 0");
+    expect(
+      runStructureChecks(document).filter(
+        (result: KeyboardCheckResult): boolean =>
+          !result.passed && result.wcagGuideline === "2.1.1",
+      ),
+    ).toEqual([]);
+  });
+
   it("sees an onclick property, jQuery, React and a pointer cursor", (): void => {
     expect(
       signalOf("<div id='t'>Open</div>", (element: HTMLElement): void => {

@@ -1487,6 +1487,8 @@ var toBoxRect = (left, top, right, bottom) => ({
 });
 var hasArea = (rect) => rect.width > 0 && rect.height > 0;
 var getComposedParent = (element) => {
+  const slot = element.assignedSlot;
+  if (slot) return slot;
   if (element.parentElement) return element.parentElement;
   const rootNode = element.getRootNode();
   return typeof ShadowRoot !== "undefined" && rootNode instanceof ShadowRoot ? rootNode.host : null;
@@ -1501,6 +1503,7 @@ var computeElementRendered = (element) => {
     if (window.getComputedStyle(node).display === "none") {
       return false;
     }
+    if (node.parentElement?.shadowRoot && !node.assignedSlot) return false;
     node = getComposedParent(node);
   }
   return true;
@@ -3847,7 +3850,16 @@ var getClickSignal = (element) => {
   if (hasHandlerAttribute(element)) return "attribute";
   return startsPointerCursor(element) ? "cursor" : null;
 };
-var isKeyboardOperable = (element) => element.hasAttribute("tabindex") || element.matches(NATIVE_FOCUSABLE_SELECTOR) || element.closest(OPERABLE_SELECTOR) !== null || element.querySelector(OPERABLE_SELECTOR) !== null;
+var holdsOperable = (element) => element.matches(OPERABLE_SELECTOR) || element.querySelector(OPERABLE_SELECTOR) !== null;
+var hasOperableInFlatTree = (element) => {
+  if (element.shadowRoot?.querySelector(OPERABLE_SELECTOR)) return true;
+  const slot = element;
+  if (typeof slot.assignedNodes !== "function") return false;
+  return slot.assignedNodes({ flatten: true }).some(
+    (node) => node.nodeType === 1 && holdsOperable(node)
+  );
+};
+var isKeyboardOperable = (element) => element.hasAttribute("tabindex") || element.matches(NATIVE_FOCUSABLE_SELECTOR) || element.closest(OPERABLE_SELECTOR) !== null || element.querySelector(OPERABLE_SELECTOR) !== null || hasOperableInFlatTree(element);
 var SIGNAL_REASONS = {
   onclick: "has an onclick handler",
   role: "has an interactive role",

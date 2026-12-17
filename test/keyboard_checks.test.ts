@@ -79,6 +79,41 @@ const failuresFor = (results: KeyboardCheckResult[], id: string): string[] =>
     )
     .map((result: KeyboardCheckResult): string => result.wcagGuideline);
 
+describe("content slotted into a shadow root", (): void => {
+  const mountMenu = (panelStyle: string): KeyboardCheckResult[] => {
+    document.body.innerHTML =
+      '<div id="host"><a id="t" slot="panel" href="#">Docs</a><a id="loose" href="#">Loose</a></div>';
+    document.getElementById("host")!.attachShadow({ mode: "open" }).innerHTML =
+      `<div style="${panelStyle}"><slot name="panel"></slot></div>`;
+    collapse("t");
+    collapse("loose");
+    return runKeyboardChecks(document);
+  };
+
+  it("skips a link whose slot sits in a hidden part of the shadow root", (): void => {
+    const results: KeyboardCheckResult[] = mountMenu("display:none");
+    expect(
+      results.some(
+        (result: KeyboardCheckResult): boolean => result.element.id === "t",
+      ),
+    ).toBe(false);
+  });
+
+  it("skips a child of a shadow host that no slot takes", (): void => {
+    const results: KeyboardCheckResult[] = mountMenu("");
+    expect(
+      results.some(
+        (result: KeyboardCheckResult): boolean => result.element.id === "t",
+      ),
+    ).toBe(true);
+    expect(
+      results.some(
+        (result: KeyboardCheckResult): boolean => result.element.id === "loose",
+      ),
+    ).toBe(false);
+  });
+});
+
 describe("checkFocusableInAriaHidden", (): void => {
   it("fails a focusable element inside an aria-hidden container", (): void => {
     document.body.innerHTML =

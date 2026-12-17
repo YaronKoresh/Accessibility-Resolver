@@ -42,6 +42,9 @@ const toBoxRect = (
 const hasArea = (rect: BoxRect): boolean => rect.width > 0 && rect.height > 0;
 
 export const getComposedParent = (element: Element): Element | null => {
+  const slot: Element | null | undefined = (element as Partial<Element>)
+    .assignedSlot;
+  if (slot) return slot;
   if (element.parentElement) return element.parentElement;
   const rootNode: Node = element.getRootNode();
   return typeof ShadowRoot !== "undefined" && rootNode instanceof ShadowRoot
@@ -60,6 +63,7 @@ export const computeElementRendered = (element: Element): boolean => {
     if (window.getComputedStyle(node).display === "none") {
       return false;
     }
+    if (node.parentElement?.shadowRoot && !node.assignedSlot) return false;
     node = getComposedParent(node);
   }
 
