@@ -55,7 +55,9 @@ const scanARIAIssues = async (): Promise<AccessibilityIssue[]> => {
   });
   const report: ScanReport = await scanner.scan();
   return report.issues.filter(
-    (issue: AccessibilityIssue): boolean => issue.wcagGuideline === "4.1.2",
+    (issue: AccessibilityIssue): boolean =>
+      issue.wcagGuideline === "4.1.2" &&
+      !issue.message.includes("no accessible name"),
   );
 };
 

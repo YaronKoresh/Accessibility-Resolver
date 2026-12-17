@@ -37,3 +37,19 @@ export const mockLayout = (): void => {
     },
   );
 };
+
+export const mockFixedLayout = (sizePx: number = BASE_SIZE_PX): void => {
+  vi.spyOn(Element.prototype, "getBoundingClientRect").mockImplementation(
+    (): DOMRect => ({
+      x: 0,
+      y: 0,
+      left: 0,
+      top: 0,
+      right: sizePx,
+      bottom: sizePx,
+      width: sizePx,
+      height: sizePx,
+      toJSON: (): string => "",
+    }),
+  );
+};

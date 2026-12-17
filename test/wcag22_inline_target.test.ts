@@ -1,6 +1,7 @@
 import { JSDOM } from "jsdom";
 import {
   afterAll,
+  afterEach,
   beforeAll,
   beforeEach,
   describe,
@@ -11,10 +12,13 @@ import {
 
 import { checkTargetSize } from "../src/rules/wcag22";
 
+import { mockFixedLayout } from "./layout_support";
+
 beforeAll((): void => {
   const dom: JSDOM = new JSDOM("<!doctype html><html><body></body></html>");
   vi.stubGlobal("window", dom.window);
   vi.stubGlobal("document", dom.window.document);
+  vi.stubGlobal("Element", dom.window.Element);
 });
 
 afterAll((): void => {
@@ -22,7 +26,12 @@ afterAll((): void => {
 });
 
 beforeEach((): void => {
+  mockFixedLayout();
   document.body.innerHTML = "";
+});
+
+afterEach((): void => {
+  vi.restoreAllMocks();
 });
 
 const isExempt = (html: string): boolean => {

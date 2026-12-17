@@ -1126,6 +1126,708 @@ var findUnknownARIAAttributes = (root = document, includeShadowDOM = true) => {
   return unknown;
 };
 
+// src/rules/backdrop-render.ts
+var MAX_CANVAS_SIDE_PX = 240;
+var MAX_TILES = 400;
+var MAX_SAMPLES_PER_AXIS = 20;
+var IMAGE_URL = /^url\(\s*(["']?)(.*?)\1\s*\)$/i;
+var renders = /* @__PURE__ */ new WeakMap();
+var pendingRenders = /* @__PURE__ */ new Set();
+var canRenderCache = null;
+var canRender = () => {
+  if (canRenderCache !== null) return canRenderCache;
+  try {
+    canRenderCache = typeof Image !== "undefined" && document.createElement("canvas").getContext("2d") !== null;
+  } catch {
+    canRenderCache = false;
+  }
+  return canRenderCache;
+};
+var splitTopLevel = (value) => {
+  const parts = [];
+  let depth = 0;
+  let current = "";
+  for (const char of value) {
+    if (char === "(") depth += 1;
+    if (char === ")") depth -= 1;
+    if (char === "," && depth === 0) {
+      parts.push(current.trim());
+      current = "";
+    } else {
+      current += char;
+    }
+  }
+  if (current.trim()) parts.push(current.trim());
+  return parts;
+};
+var pick = (values, index, fallback) => values.length > 0 ? values[index % values.length] : fallback;
+var readLayers = (style) => {
+  const sizes = splitTopLevel(style.backgroundSize || "");
+  const positions = splitTopLevel(style.backgroundPosition || "");
+  const repeats = splitTopLevel(style.backgroundRepeat || "");
+  return splitTopLevel(style.backgroundImage).map((image, index) => ({
+    image,
+    size: pick(sizes, index, "auto"),
+    position: pick(positions, index, "0% 0%"),
+    repeat: pick(repeats, index, "repeat")
+  })).filter((layer) => layer.image !== "none");
+};
+var loadImage = (source) => new Promise(
+  (resolve) => {
+    const image = new Image();
+    image.crossOrigin = "anonymous";
+    image.onload = () => {
+      resolve(image);
+    };
+    image.onerror = () => {
+      resolve(null);
+    };
+    image.src = source;
+  }
+);
+var gradientSource = (layer, width, height) => {
+  const style = [
+    `width:${width}px`,
+    `height:${height}px`,
+    `background-image:${layer.image}`,
+    `background-size:${layer.size}`,
+    `background-position:${layer.position}`,
+    `background-repeat:${layer.repeat}`
+  ].join(";").replace(/"/g, "'");
+  const svg = `<svg xmlns="http://www.w3.org/2000/svg" width="${width}" height="${height}"><foreignObject width="100%" height="100%"><div xmlns="http://www.w3.org/1999/xhtml" style="${style}"></div></foreignObject></svg>`;
+  return `data:image/svg+xml;charset=utf-8,${encodeURIComponent(svg)}`;
+};
+var resolveLength = (token, available, natural) => {
+  if (!token || token === "auto") return null;
+  const value = parseFloat(token);
+  if (Number.isNaN(value)) return null;
+  return token.endsWith("%") ? available * value / 100 : value || natural;
+};
+var resolveSize = (size, box, image) => {
+  const naturalWidth = image.naturalWidth || box.width;
+  const naturalHeight = image.naturalHeight || box.height;
+  if (size === "cover" || size === "contain") {
+    const fit = size === "cover" ? Math.max : Math.min;
+    const ratio = fit(
+      box.width / naturalWidth,
+      box.height / naturalHeight
+    );
+    return [naturalWidth * ratio, naturalHeight * ratio];
+  }
+  const tokens = size.split(/\s+/);
+  const width = resolveLength(
+    tokens[0],
+    box.width,
+    naturalWidth
+  );
+  const height = resolveLength(
+    tokens[1],
+    box.height,
+    naturalHeight
+  );
+  if (width === null && height === null) return [naturalWidth, naturalHeight];
+  if (width === null) {
+    return [
+      naturalWidth * height / naturalHeight,
+      height
+    ];
+  }
+  if (height === null) return [width, naturalHeight * width / naturalWidth];
+  return [width, height];
+};
+var resolveOffset = (token, available, drawn) => {
+  const value = parseFloat(token ?? "");
+  if (Number.isNaN(value)) return (available - drawn) / 2;
+  return token.endsWith("%") ? (available - drawn) * value / 100 : value;
+};
+var drawImageLayer = (context, layer, image, box, scale) => {
+  const [width, height] = resolveSize(layer.size, box, image);
+  if (width <= 0 || height <= 0) return;
+  const positions = layer.position.split(/\s+/);
+  const left = resolveOffset(positions[0], box.width, width);
+  const top = resolveOffset(positions[1], box.height, height);
+  const repeats = layer.repeat.split(/\s+/);
+  const repeatsX = repeats[0] === "repeat" || repeats[0] === "repeat-x";
+  const repeatsY = (repeats[1] ?? repeats[0]) === "repeat" || repeats[0] === "repeat-y";
+  const startX = repeatsX ? left - Math.ceil(left / width) * width : left;
+  const startY = repeatsY ? top - Math.ceil(top / height) * height : top;
+  let tiles = 0;
+  for (let y = startY; y < box.height && tiles < MAX_TILES; y += height) {
+    for (let x = startX; x < box.width && tiles < MAX_TILES; x += width) {
+      context.drawImage(
+        image,
+        x * scale,
+        y * scale,
+        width * scale,
+        height * scale
+      );
+      tiles += 1;
+      if (!repeatsX) break;
+    }
+    if (!repeatsY) break;
+  }
+};
+var renderLayers = async (element, layers, box) => {
+  const scale = Math.min(
+    1,
+    MAX_CANVAS_SIDE_PX / Math.max(box.width, box.height)
+  );
+  const canvas = document.createElement("canvas");
+  canvas.width = Math.max(1, Math.round(box.width * scale));
+  canvas.height = Math.max(1, Math.round(box.height * scale));
+  const context = canvas.getContext("2d");
+  if (!context) return null;
+  const base = getEffectiveBackgroundColorOfElement(element);
+  context.fillStyle = `rgb(${base[0]}, ${base[1]}, ${base[2]})`;
+  context.fillRect(0, 0, canvas.width, canvas.height);
+  for (let index = layers.length - 1; index >= 0; index--) {
+    const layer = layers[index];
+    const url = layer.image.match(IMAGE_URL);
+    const image = await loadImage(
+      url ? url[2] : gradientSource(layer, box.width, box.height)
+    );
+    if (!image) return null;
+    if (url) {
+      drawImageLayer(context, layer, image, box, scale);
+    } else {
+      context.drawImage(image, 0, 0, canvas.width, canvas.height);
+    }
+  }
+  try {
+    return {
+      data: context.getImageData(0, 0, canvas.width, canvas.height).data,
+      width: canvas.width,
+      height: canvas.height,
+      scale
+    };
+  } catch {
+    return null;
+  }
+};
+var requestRender = (element, layers) => {
+  if (!canRender()) return null;
+  const box = element.getBoundingClientRect();
+  if (box.width <= 0 || box.height <= 0) return null;
+  const key = [
+    ...layers.map(
+      (layer) => [layer.image, layer.size, layer.position, layer.repeat].join("|")
+    ),
+    Math.round(box.width),
+    Math.round(box.height)
+  ].join("|");
+  const known = renders.get(element);
+  if (known && known.key === key) return known.value;
+  const entry = { key, value: void 0 };
+  renders.set(element, entry);
+  const size = {
+    left: box.left,
+    top: box.top,
+    right: box.right,
+    bottom: box.bottom,
+    width: box.width,
+    height: box.height
+  };
+  const job = renderLayers(element, layers, size).then((value) => {
+    entry.value = value;
+    return void 0;
+  }).catch(() => {
+    entry.value = null;
+  }).finally(() => {
+    pendingRenders.delete(job);
+  });
+  pendingRenders.add(job);
+  return void 0;
+};
+var requestBackdropRender = (element, style) => requestRender(element, readLayers(style));
+var OBJECT_FIT_SIZES = {
+  cover: "cover",
+  contain: "contain",
+  none: "auto",
+  "scale-down": "contain"
+};
+var layerFor = (source, style) => ({
+  image: `url("${source}")`,
+  size: OBJECT_FIT_SIZES[style.objectFit] ?? "100% 100%",
+  position: style.objectPosition || "50% 50%",
+  repeat: "no-repeat"
+});
+var requestImageElementRender = (image) => {
+  const source = image.currentSrc || image.getAttribute("src") || "";
+  if (!source) return null;
+  return requestRender(image, [
+    layerFor(source, window.getComputedStyle(image))
+  ]);
+};
+var HAVE_CURRENT_DATA = 2;
+var frameSize = (media) => {
+  const video = media;
+  const canvas = media;
+  return media.tagName.toLowerCase() === "video" ? [video.videoWidth ?? 0, video.videoHeight ?? 0] : [canvas.width ?? 0, canvas.height ?? 0];
+};
+var fitFrame = (fit, box, width, height) => {
+  if (fit === "fill") return [box.width, box.height];
+  if (fit === "none") return [width, height];
+  const ratios = [box.width / width, box.height / height];
+  const ratio = fit === "cover" ? Math.max(...ratios) : Math.min(...ratios);
+  return [width * ratio, height * ratio];
+};
+var drawFrame = (media, isVideo) => {
+  const box = media.getBoundingClientRect();
+  const [width, height] = frameSize(media);
+  if (box.width <= 0 || box.height <= 0 || width <= 0 || height <= 0) {
+    return null;
+  }
+  const scale = Math.min(
+    1,
+    MAX_CANVAS_SIDE_PX / Math.max(box.width, box.height)
+  );
+  const canvas = document.createElement("canvas");
+  canvas.width = Math.max(1, Math.round(box.width * scale));
+  canvas.height = Math.max(1, Math.round(box.height * scale));
+  const context = canvas.getContext("2d");
+  if (!context) return null;
+  const base = getEffectiveBackgroundColorOfElement(media);
+  context.fillStyle = `rgb(${base[0]}, ${base[1]}, ${base[2]})`;
+  context.fillRect(0, 0, canvas.width, canvas.height);
+  const fit = isVideo ? window.getComputedStyle(media).objectFit || "contain" : "fill";
+  const [drawnWidth, drawnHeight] = fitFrame(
+    fit,
+    box,
+    width,
+    height
+  );
+  try {
+    context.drawImage(
+      media,
+      (box.width - drawnWidth) / 2 * scale,
+      (box.height - drawnHeight) / 2 * scale,
+      drawnWidth * scale,
+      drawnHeight * scale
+    );
+    return {
+      data: context.getImageData(0, 0, canvas.width, canvas.height).data,
+      width: canvas.width,
+      height: canvas.height,
+      scale
+    };
+  } catch {
+    return null;
+  }
+};
+var readMediaFrame = (media) => {
+  if (!canRender()) return null;
+  const isVideo = media.tagName.toLowerCase() === "video";
+  const video = media;
+  if (!isVideo || (video.readyState ?? 0) >= HAVE_CURRENT_DATA) {
+    return drawFrame(media, isVideo);
+  }
+  const poster = video.poster ?? "";
+  return poster ? requestRender(media, [layerFor(poster, window.getComputedStyle(media))]) : null;
+};
+var waitForBackdropRenders = async (timeoutMs) => {
+  if (pendingRenders.size === 0) return false;
+  await Promise.race([
+    Promise.all([...pendingRenders]),
+    new Promise((resolve) => {
+      setTimeout(resolve, timeoutMs);
+    })
+  ]);
+  return true;
+};
+var luminanceOf = (color) => 0.2126 * color[0] + 0.7152 * color[1] + 0.0722 * color[2];
+var sampleRegion = (rendered, box, region) => {
+  const left = Math.max(region.left, box.left) - box.left;
+  const top = Math.max(region.top, box.top) - box.top;
+  const right = Math.min(region.right, box.right) - box.left;
+  const bottom = Math.min(region.bottom, box.bottom) - box.top;
+  if (right <= left || bottom <= top) return null;
+  const stepX = (right - left) / MAX_SAMPLES_PER_AXIS;
+  const stepY = (bottom - top) / MAX_SAMPLES_PER_AXIS;
+  let darkest = null;
+  let lightest = null;
+  for (let row = 0; row < MAX_SAMPLES_PER_AXIS; row++) {
+    for (let column = 0; column < MAX_SAMPLES_PER_AXIS; column++) {
+      const x = Math.min(
+        rendered.width - 1,
+        Math.floor((left + (column + 0.5) * stepX) * rendered.scale)
+      );
+      const y = Math.min(
+        rendered.height - 1,
+        Math.floor((top + (row + 0.5) * stepY) * rendered.scale)
+      );
+      const offset = (y * rendered.width + x) * 4;
+      const pixel = [
+        rendered.data[offset],
+        rendered.data[offset + 1],
+        rendered.data[offset + 2],
+        1
+      ];
+      if (!darkest || luminanceOf(pixel) < luminanceOf(darkest))
+        darkest = pixel;
+      if (!lightest || luminanceOf(pixel) > luminanceOf(lightest)) {
+        lightest = pixel;
+      }
+    }
+  }
+  return darkest && lightest ? [darkest, lightest] : null;
+};
+
+// src/rules/visibility.ts
+var CLIPPING_OVERFLOWS = /* @__PURE__ */ new Set([
+  "hidden",
+  "clip"
+]);
+var toBoxRect = (left, top, right, bottom) => ({
+  left,
+  top,
+  right,
+  bottom,
+  width: Math.max(0, right - left),
+  height: Math.max(0, bottom - top)
+});
+var hasArea = (rect) => rect.width > 0 && rect.height > 0;
+var getComposedParent = (element) => {
+  if (element.parentElement) return element.parentElement;
+  const rootNode = element.getRootNode();
+  return typeof ShadowRoot !== "undefined" && rootNode instanceof ShadowRoot ? rootNode.host : null;
+};
+var computeElementRendered = (element) => {
+  const ownStyle = window.getComputedStyle(element);
+  if (ownStyle.visibility === "hidden" || ownStyle.visibility === "collapse") {
+    return false;
+  }
+  let node = element;
+  while (node) {
+    if (window.getComputedStyle(node).display === "none") {
+      return false;
+    }
+    node = getComposedParent(node);
+  }
+  return true;
+};
+var getPointerRect = (element) => {
+  const own = element.getBoundingClientRect();
+  if (hasArea(own)) return own;
+  let left = Infinity;
+  let top = Infinity;
+  let right = -Infinity;
+  let bottom = -Infinity;
+  for (const descendant of Array.from(element.querySelectorAll("*"))) {
+    const rect = descendant.getBoundingClientRect();
+    if (!hasArea(rect)) continue;
+    left = Math.min(left, rect.left);
+    top = Math.min(top, rect.top);
+    right = Math.max(right, rect.right);
+    bottom = Math.max(bottom, rect.bottom);
+  }
+  return left === Infinity ? own : toBoxRect(left, top, right, bottom);
+};
+var clipToOverflowAncestors = (element, rect) => {
+  let left = rect.left;
+  let top = rect.top;
+  let right = rect.right;
+  let bottom = rect.bottom;
+  let position = window.getComputedStyle(element).position;
+  let ancestor = getComposedParent(element);
+  while (ancestor && position !== "fixed") {
+    const style = window.getComputedStyle(ancestor);
+    const isContainingBlock = position !== "absolute" || style.position !== "static";
+    if (isContainingBlock) {
+      const clipsX = CLIPPING_OVERFLOWS.has(style.overflowX);
+      const clipsY = CLIPPING_OVERFLOWS.has(style.overflowY);
+      if (clipsX || clipsY) {
+        const box = ancestor.getBoundingClientRect();
+        if (clipsX) {
+          left = Math.max(left, box.left);
+          right = Math.min(right, box.right);
+        }
+        if (clipsY) {
+          top = Math.max(top, box.top);
+          bottom = Math.min(bottom, box.bottom);
+        }
+      }
+      position = style.position;
+    }
+    ancestor = getComposedParent(ancestor);
+  }
+  return {
+    rect: toBoxRect(left, top, right, bottom),
+    isViewportFixed: position === "fixed"
+  };
+};
+var getPointerTarget = (element) => {
+  const rect = getPointerRect(element);
+  if (!hasArea(rect)) return { state: "empty", rect, isViewportFixed: false };
+  const clipped = clipToOverflowAncestors(element, rect);
+  return {
+    state: hasArea(clipped.rect) ? "visible" : "clipped",
+    rect,
+    isViewportFixed: clipped.isViewportFixed
+  };
+};
+var isKeyboardFocusable = (element) => {
+  const tabindex = element.getAttribute("tabindex");
+  if (tabindex !== null && parseInt(tabindex, 10) < 0) return false;
+  if (element.disabled === true) return false;
+  return element.closest("[inert]") === null;
+};
+var isHiddenFromAssistiveTechnology = (element) => {
+  let node = element;
+  while (node) {
+    if (node.getAttribute("aria-hidden") === "true") return true;
+    node = getComposedParent(node);
+  }
+  return !computeElementRendered(element);
+};
+
+// src/rules/backdrop.ts
+var OPAQUE_ALPHA = 1;
+var GRADIENT_COLOR = /rgba?\([^()]*\)|#[0-9a-f]{3,8}\b/gi;
+var waitForBackdropImages = waitForBackdropRenders;
+var overlay = (colors, base) => colors.map((color) => blendColors(color, base));
+var readImageLayer = (element, style, subject) => {
+  const base = getEffectiveBackgroundColorOfElement(element);
+  const rendered = requestBackdropRender(
+    element,
+    style
+  );
+  const sampled = rendered ? sampleRegion(
+    rendered,
+    element.getBoundingClientRect(),
+    subject.getBoundingClientRect()
+  ) : null;
+  if (sampled) {
+    return {
+      colors: sampled,
+      hasImage: true,
+      isImageMeasured: true,
+      isExact: true,
+      source: element
+    };
+  }
+  const stops = /url\(/i.test(style.backgroundImage) ? [] : (style.backgroundImage.match(GRADIENT_COLOR) ?? []).map(
+    (color) => parseCssColorString(color)
+  );
+  return {
+    colors: stops.length > 0 ? overlay(stops, base) : [base],
+    hasImage: true,
+    isImageMeasured: stops.length > 0,
+    isExact: false,
+    source: element
+  };
+};
+var DOCUMENT_POSITION_PRECEDING = 2;
+var MEDIA_SELECTOR = "img, video, canvas";
+var covers = (outer, inner) => {
+  const x = inner.left + inner.width / 2;
+  const y = inner.top + inner.height / 2;
+  return outer.width > 0 && outer.height > 0 && x >= outer.left && x <= outer.right && y >= outer.top && y <= outer.bottom;
+};
+var readStack = (subject, rect) => {
+  const owner = subject.ownerDocument;
+  const view = owner.defaultView;
+  const x = rect.left + rect.width / 2;
+  const y = rect.top + rect.height / 2;
+  const isOnScreen = view !== null && x >= 0 && y >= 0 && x <= view.innerWidth && y <= view.innerHeight;
+  if (!isOnScreen || typeof owner.elementsFromPoint !== "function") {
+    return null;
+  }
+  const stack = owner.elementsFromPoint(x, y);
+  const subjectIndex = stack.findIndex(
+    (entry) => entry === subject || subject.contains(entry)
+  );
+  return subjectIndex === -1 ? null : stack.slice(subjectIndex + 1);
+};
+var findInStack = (subject, below) => {
+  const overlays = [];
+  for (const entry of below) {
+    if (subject.contains(entry) || entry.contains(subject)) continue;
+    const style = window.getComputedStyle(entry);
+    const opacity = Number.parseFloat(style.opacity || "1");
+    if (opacity === 0) continue;
+    const color = parseCssColorString(style.backgroundColor);
+    const alpha = color[3] * opacity;
+    const hasPicture = entry.matches(MEDIA_SELECTOR) || style.backgroundImage !== "" && style.backgroundImage !== "none";
+    if (hasPicture || alpha >= OPAQUE_ALPHA) {
+      return { element: entry, overlays };
+    }
+    if (alpha > 0) overlays.push([color[0], color[1], color[2], alpha]);
+  }
+  return null;
+};
+var findPrecedingImage = (subject, rect, isHitTested) => {
+  const scope = subject.getRootNode();
+  if (typeof scope.querySelectorAll !== "function") return null;
+  for (const image of Array.from(scope.querySelectorAll(MEDIA_SELECTOR))) {
+    if (subject.contains(image) || image.contains(subject)) continue;
+    if ((subject.compareDocumentPosition(image) & DOCUMENT_POSITION_PRECEDING) === 0) {
+      continue;
+    }
+    if (!covers(image.getBoundingClientRect(), rect)) continue;
+    const style = window.getComputedStyle(image);
+    if (style.display === "none") continue;
+    if (isHitTested && style.pointerEvents !== "none") continue;
+    return { element: image, overlays: [] };
+  }
+  return null;
+};
+var findLayerBehind = (subject) => {
+  const rect = subject.getBoundingClientRect();
+  if (rect.width <= 0 || rect.height <= 0) return null;
+  const below = readStack(subject, rect);
+  return (below ? findInStack(subject, below) : null) ?? findPrecedingImage(subject, rect, below !== null);
+};
+var readMediaElement = (media, subject) => {
+  const rendered = media.tagName.toLowerCase() === "img" ? requestImageElementRender(media) : readMediaFrame(media);
+  const sampled = rendered ? sampleRegion(
+    rendered,
+    media.getBoundingClientRect(),
+    subject.getBoundingClientRect()
+  ) : null;
+  return {
+    colors: sampled ?? [getEffectiveBackgroundColorOfElement(media)],
+    hasImage: true,
+    isImageMeasured: sampled !== null,
+    isExact: sampled !== null,
+    source: media
+  };
+};
+var readLayerBehind = (layer, subject) => {
+  if (layer.matches(MEDIA_SELECTOR)) return readMediaElement(layer, subject);
+  const style = window.getComputedStyle(layer);
+  if (style.backgroundImage && style.backgroundImage !== "none") {
+    return readImageLayer(layer, style, subject);
+  }
+  return {
+    colors: [parseCssColorString(style.backgroundColor)],
+    hasImage: false,
+    isImageMeasured: false,
+    isExact: true,
+    source: layer
+  };
+};
+var getBackdrop = (element, subject = element) => {
+  const layers = [];
+  let backdrop = null;
+  const behind = findLayerBehind(subject);
+  let current = element;
+  while (current && !backdrop) {
+    if (behind && current.contains(behind.element)) {
+      backdrop = readLayerBehind(behind.element, subject);
+      layers.push(...behind.overlays);
+      break;
+    }
+    const style = window.getComputedStyle(current);
+    const backgroundImage = style.backgroundImage;
+    if (backgroundImage && backgroundImage !== "none") {
+      backdrop = readImageLayer(current, style, subject);
+      break;
+    }
+    const color = parseCssColorString(style.backgroundColor);
+    if (color[3] >= OPAQUE_ALPHA) {
+      backdrop = {
+        colors: [color],
+        hasImage: false,
+        isImageMeasured: false,
+        isExact: true,
+        source: current
+      };
+      break;
+    }
+    if (color[3] > 0) layers.push(color);
+    current = getComposedParent(current);
+  }
+  const resolved = backdrop ?? {
+    colors: [[255, 255, 255, 1]],
+    hasImage: false,
+    isImageMeasured: false,
+    isExact: true,
+    source: null
+  };
+  return {
+    ...resolved,
+    colors: resolved.colors.map((color) => {
+      let result = color;
+      for (let index = layers.length - 1; index >= 0; index--) {
+        result = blendColors(layers[index], result);
+      }
+      return result;
+    })
+  };
+};
+
+// src/rules/focus-probe.ts
+var REPLACEMENT_PROPERTIES = [
+  "border-top-color",
+  "border-top-width",
+  "border-bottom-color",
+  "border-bottom-width",
+  "background-color",
+  "text-decoration-line"
+];
+var isProbeEnabled = true;
+var probeCache = /* @__PURE__ */ new WeakMap();
+var setFocusProbeEnabled = (enabled) => {
+  isProbeEnabled = enabled;
+};
+var readSnapshot = (element) => {
+  const style = window.getComputedStyle(element);
+  const hasOutline = style.outlineStyle !== "none" && style.outlineStyle !== "" && parseFloat(style.outlineWidth) > 0;
+  return {
+    outline: [style.outlineStyle, style.outlineWidth, style.outlineColor].join(
+      " "
+    ),
+    hasOutline,
+    boxShadow: style.boxShadow,
+    replacements: REPLACEMENT_PROPERTIES.map(
+      (property) => style.getPropertyValue(property)
+    )
+  };
+};
+var hasVisibleShadow = (boxShadow) => boxShadow !== "" && boxShadow !== "none";
+var gainedIndicator = (before, after) => after.hasOutline && after.outline !== before.outline || hasVisibleShadow(after.boxShadow) && after.boxShadow !== before.boxShadow || after.replacements.some(
+  (value, index) => value !== before.replacements[index]
+);
+var isFocusFree = (owner) => {
+  const active = owner.activeElement;
+  return active === null || active === owner.body || active === owner.documentElement;
+};
+var isFocused = (element) => {
+  const root = element.getRootNode();
+  return root.activeElement === element;
+};
+var probeFocus = (element) => {
+  if (!isProbeEnabled) return null;
+  const known = probeCache.get(element);
+  if (known) return known;
+  const target = element;
+  if (typeof target.focus !== "function" || typeof target.blur !== "function") {
+    return null;
+  }
+  if (!isFocusFree(element.ownerDocument)) return null;
+  const before = readSnapshot(element);
+  target.focus({ preventScroll: true });
+  if (!isFocused(element)) {
+    target.blur();
+    return null;
+  }
+  const after = readSnapshot(element);
+  const style = window.getComputedStyle(element);
+  const result = {
+    outlineStyle: style.outlineStyle,
+    outlineWidth: style.outlineWidth,
+    outlineColor: style.outlineColor,
+    outlineOffset: style.outlineOffset,
+    boxShadow: style.boxShadow,
+    hasIndicator: gainedIndicator(before, after),
+    hasOutline: after.hasOutline && after.outline !== before.outline,
+    hasBox: getPointerTarget(element).state !== "empty"
+  };
+  target.blur();
+  probeCache.set(element, result);
+  return result;
+};
+
 // src/rules/focus-style.ts
 var LONGHANDS = [
   ["outlineWidth", "outline-width"],
@@ -1156,9 +1858,9 @@ var FOCUS_PSEUDO_ONCE = /:focus(?:-visible)?(?![-\w])/;
 var COMBINATOR_CHARS = /* @__PURE__ */ new Set([">", "+", "~"]);
 var isCompoundBoundary = (char) => COMBINATOR_CHARS.has(char) || char.trim() === "";
 var lastCompoundOf = (selector) => {
-  let start = selector.length;
-  while (start > 0 && !isCompoundBoundary(selector[start - 1])) start -= 1;
-  return selector.slice(start);
+  let start2 = selector.length;
+  while (start2 > 0 && !isCompoundBoundary(selector[start2 - 1])) start2 -= 1;
+  return selector.slice(start2);
 };
 var hasFocusInLastCompound = (selector) => FOCUS_PSEUDO_ONCE.test(lastCompoundOf(selector));
 var FOCUS_PSEUDO = /:focus(?:-visible)?(?![-\w])/g;
@@ -1291,6 +1993,29 @@ var styleSheetsFor = (element) => {
   }
   return sheets;
 };
+var MAX_VARIABLE_SUBSTITUTIONS = 20;
+var VARIABLE_FUNCTION = "var(";
+var resolveCssVariables = (value, element) => {
+  let resolved = value;
+  for (let pass = 0; pass < MAX_VARIABLE_SUBSTITUTIONS; pass++) {
+    const start2 = resolved.toLowerCase().lastIndexOf(VARIABLE_FUNCTION);
+    if (start2 === -1) return resolved;
+    const end = readBalanced(
+      resolved,
+      start2 + VARIABLE_FUNCTION.length - 1
+    );
+    const argument = resolved.slice(
+      start2 + VARIABLE_FUNCTION.length,
+      end
+    );
+    const comma = argument.indexOf(",");
+    const name = (comma === -1 ? argument : argument.slice(0, comma)).trim();
+    const fallback = comma === -1 ? "" : argument.slice(comma + 1).trim();
+    const declared = window.getComputedStyle(element).getPropertyValue(name).trim();
+    resolved = `${resolved.slice(0, start2)}${declared || fallback}${resolved.slice(end + 1)}`;
+  }
+  return resolved;
+};
 var getFocusedStyle = (element) => {
   const computed = window.getComputedStyle(element);
   const style = {
@@ -1305,7 +2030,9 @@ var getFocusedStyle = (element) => {
   const apply = (property, value, isImportant) => {
     if (!value) return;
     if (important.has(property) && !isImportant) return;
-    style[property] = value;
+    const resolved = resolveCssVariables(value, element);
+    if (!resolved) return;
+    style[property] = resolved;
     style.fromFocusRule = true;
     if (isImportant) important.add(property);
   };
@@ -1318,7 +2045,7 @@ var getFocusedStyle = (element) => {
       const shorthand = declaration.getPropertyValue("outline");
       if (shorthand) {
         const isImportant = declaration.getPropertyPriority("outline") === "important";
-        const parsed = parseOutlineShorthand(shorthand);
+        const parsed = parseOutlineShorthand(resolveCssVariables(shorthand, element));
         for (const [property, value] of Object.entries(parsed)) {
           apply(property, value, isImportant);
         }
@@ -1336,10 +2063,16 @@ var getFocusedStyle = (element) => {
   if (inlineStyle) {
     const shorthand = inlineStyle.getPropertyValue("outline");
     if (shorthand && inlineStyle.getPropertyPriority("outline") === "important") {
-      Object.assign(style, parseOutlineShorthand(shorthand));
+      Object.assign(
+        style,
+        parseOutlineShorthand(resolveCssVariables(shorthand, element))
+      );
     }
     for (const [property, cssName] of LONGHANDS) {
-      const value = inlineStyle.getPropertyValue(cssName);
+      const value = resolveCssVariables(
+        inlineStyle.getPropertyValue(cssName),
+        element
+      );
       if (value && inlineStyle.getPropertyPriority(cssName) === "important") {
         style[property] = value;
       }
@@ -1396,16 +2129,16 @@ var stripTrailingPseudoElement = (selector) => {
     if (open <= 0) return selector;
     end = open;
   }
-  let start = end;
-  while (start > 0 && NAME_CHAR.test(selector[start - 1])) start -= 1;
-  if (start === end) return selector;
-  if (selector.slice(start - 2, start) === "::") {
-    return selector.slice(0, start - 2);
+  let start2 = end;
+  while (start2 > 0 && NAME_CHAR.test(selector[start2 - 1])) start2 -= 1;
+  if (start2 === end) return selector;
+  if (selector.slice(start2 - 2, start2) === "::") {
+    return selector.slice(0, start2 - 2);
   }
-  const isLegacy = end === selector.length && selector[start - 1] === ":" && LEGACY_TRAILING_PSEUDO_ELEMENTS.has(
-    selector.slice(start, end).toLowerCase()
+  const isLegacy = end === selector.length && selector[start2 - 1] === ":" && LEGACY_TRAILING_PSEUDO_ELEMENTS.has(
+    selector.slice(start2, end).toLowerCase()
   );
-  return isLegacy ? selector.slice(0, start - 1) : selector;
+  return isLegacy ? selector.slice(0, start2 - 1) : selector;
 };
 var SPECIFICITY_ID = 1e6;
 var SPECIFICITY_CLASS = 1e3;
@@ -1451,9 +2184,9 @@ var splitCompounds = (selector) => {
   if (current) compounds.push(current);
   return { compounds, combinators };
 };
-var readBalanced = (text, start) => {
+var readBalanced = (text, start2) => {
   let depth = 0;
-  for (let index = start; index < text.length; index++) {
+  for (let index = start2; index < text.length; index++) {
     if (text[index] === "(") depth++;
     if (text[index] === ")") {
       depth--;
@@ -1541,7 +2274,57 @@ var followCombinator = (origin, combinator, compound) => {
     return [];
   }
 };
+var RELATIONAL_PSEUDO = ":has(";
+var FOCUS_PROBE_ATTRIBUTE = "data-ar-focus-probe";
+var FOCUS_PROBE_SELECTOR = `[${FOCUS_PROBE_ATTRIBUTE}]`;
+var relationalArgumentRanges = (selector) => {
+  const ranges = [];
+  const lower = selector.toLowerCase();
+  let from = lower.indexOf(RELATIONAL_PSEUDO);
+  while (from !== -1) {
+    const open = from + RELATIONAL_PSEUDO.length - 1;
+    const end = readBalanced(selector, open);
+    ranges.push({ start: open + 1, end });
+    from = lower.indexOf(RELATIONAL_PSEUDO, end);
+  }
+  return ranges;
+};
+var hasFocusInsideRelationalPseudo = (selector) => relationalArgumentRanges(selector).some(
+  (range) => RELATED_FOCUS_PSEUDO.test(selector.slice(range.start, range.end))
+);
+var toFocusProbeSelector = (selector) => {
+  const ranges = relationalArgumentRanges(selector);
+  return selector.replace(
+    RELATED_FOCUS_PSEUDOS,
+    (pseudo, offset) => {
+      const insideRelational = ranges.some(
+        (range) => offset >= range.start && offset < range.end
+      );
+      return pseudo === ":focus-within" && !insideRelational ? `:is(${FOCUS_PROBE_SELECTOR}, :has(${FOCUS_PROBE_SELECTOR}))` : FOCUS_PROBE_SELECTOR;
+    }
+  );
+};
+var probedFocusSelectorMatches = (element, selector) => {
+  const root = element.getRootNode?.() ?? document;
+  const scope = typeof root.querySelector === "function" ? root : document;
+  const probeSelector = toFocusProbeSelector(
+    stripTrailingPseudoElement(selector.trim())
+  );
+  const hadProbe = element.hasAttribute(FOCUS_PROBE_ATTRIBUTE);
+  element.setAttribute(FOCUS_PROBE_ATTRIBUTE, "");
+  try {
+    const styled = scope.querySelector(probeSelector);
+    return styled !== null && styled !== element;
+  } catch {
+    return false;
+  } finally {
+    if (!hadProbe) element.removeAttribute(FOCUS_PROBE_ATTRIBUTE);
+  }
+};
 var relatedFocusSelectorMatches = (element, selector) => {
+  if (hasFocusInsideRelationalPseudo(selector)) {
+    return probedFocusSelectorMatches(element, selector);
+  }
   const parts = splitCompounds(
     stripTrailingPseudoElement(selector.trim())
   );
@@ -1650,6 +2433,9 @@ var getFocusIndicatorState = (element) => {
       const baseSelectors = selectors.filter(
         (selector) => !RELATED_FOCUS_PSEUDO.test(selector) && selectorMatches(element, selector)
       );
+      const relatedSelectors = selectors.filter(
+        (selector) => !focusSelectors.includes(selector)
+      );
       const applying = [...focusSelectors, ...baseSelectors];
       if (applying.length > 0) {
         matched.push({
@@ -1658,11 +2444,10 @@ var getFocusIndicatorState = (element) => {
           order: matched.length
         });
       }
-      if (focusSelectors.length > 0) {
-        if (declaresReplacement(rule.style, inlineRemovesBoxShadow)) {
-          hasReplacement = true;
-        }
-      } else if ((declaresReplacement(rule.style) || declaresVisibleOutline(rule.style)) && selectors.some(
+      if (focusSelectors.length > 0 && declaresReplacement(rule.style, inlineRemovesBoxShadow)) {
+        hasReplacement = true;
+      }
+      if (!hasReplacement && (declaresReplacement(rule.style) || declaresVisibleOutline(rule.style)) && relatedSelectors.some(
         (selector) => relatedFocusSelectorMatches(element, selector)
       )) {
         hasReplacement = true;
@@ -1679,9 +2464,32 @@ var getFocusIndicatorState = (element) => {
 };
 
 // src/rules/wcag22.ts
+var NOT_A_POINTER_TARGET_MESSAGES = {
+  empty: "Target has no rendered box, so the minimum target size does not apply",
+  clipped: "Target is fully clipped by an overflow container, so the minimum target size does not apply"
+};
+var targetSizeNotApplicable = (element, target, state) => ({
+  passed: true,
+  element,
+  criterion: "Target Size (Minimum)",
+  wcagGuideline: "2.5.8",
+  wcagLevel: "AA",
+  message: NOT_A_POINTER_TARGET_MESSAGES[state],
+  measurements: {
+    width: target.rect.width,
+    height: target.rect.height,
+    minRequired: AR_CONFIG.WCAG_22_MIN_TARGET_SIZE_PX,
+    area: target.rect.width * target.rect.height,
+    isCircular: false
+  }
+});
 var checkTargetSize = (element) => {
   const minSize = AR_CONFIG.WCAG_22_MIN_TARGET_SIZE_PX;
-  const rect = element.getBoundingClientRect();
+  const target = pointerTargetOf(element);
+  if (target.state !== "visible") {
+    return targetSizeNotApplicable(element, target, target.state);
+  }
+  const rect = target.rect;
   const computedStyle = window.getComputedStyle(element);
   const width = rect.width;
   const height = rect.height;
@@ -1721,7 +2529,8 @@ var distanceToRect = (x, y, rect) => Math.hypot(
 var measureTargetSpacing = (element) => {
   const minSize = AR_CONFIG.WCAG_22_MIN_TARGET_SIZE_PX;
   const radius = minSize / 2;
-  const rect = element.getBoundingClientRect();
+  const target = pointerTargetOf(element);
+  const rect = target.rect;
   const centerX = rect.left + rect.width / 2;
   const centerY = rect.top + rect.height / 2;
   let minSpacing = Infinity;
@@ -1737,7 +2546,10 @@ var measureTargetSpacing = (element) => {
     if (sibling === element) continue;
     if (sibling.contains(element) || element.contains(sibling)) continue;
     if (!isElementRendered(sibling)) continue;
-    const siblingRect = sibling.getBoundingClientRect();
+    const siblingTarget = pointerTargetOf(sibling);
+    if (siblingTarget.state !== "visible") continue;
+    if (siblingTarget.isViewportFixed !== target.isViewportFixed) continue;
+    const siblingRect = siblingTarget.rect;
     const horizontalGap = Math.max(
       siblingRect.left - rect.right,
       rect.left - siblingRect.right,
@@ -1820,8 +2632,30 @@ var cssLengthToPx = (value, element) => {
   if (unit === "pt") return amount * 4 / 3;
   return amount;
 };
+var getOutlineBackdrop = (element, outlineOffset) => {
+  const parent = getComposedParent(element);
+  return getBackdrop(outlineOffset >= 0 && parent ? parent : element, element);
+};
+var lowestContrast = (color, backdrop) => Math.min(
+  ...backdrop.colors.map(
+    (background) => getContrastRatioBetweenColors(blendColors(color, background), background)
+  )
+);
+var describeImageBackdrop = (backdrop) => {
+  if (!backdrop.hasImage) return "";
+  return backdrop.isImageMeasured ? " Measured against the darkest and lightest colors of the background image or gradient behind the indicator." : " The background image behind the indicator could not be read, so the contrast was measured against the background color under it. Check it by eye.";
+};
 var checkFocusAppearance = (element) => {
-  const focusedStyle = getFocusedStyle(element);
+  const declared = measureFocusAppearance(
+    element,
+    getFocusedStyle(element)
+  );
+  if (declared.passed) return declared;
+  const probe = probeFocus(element);
+  if (!probe || !probe.hasOutline) return declared;
+  return measureFocusAppearance(element, { ...probe});
+};
+var measureFocusAppearance = (element, focusedStyle) => {
   const rect = element.getBoundingClientRect();
   const outlineWidth = cssLengthToPx(
     focusedStyle.outlineWidth,
@@ -1837,20 +2671,23 @@ var checkFocusAppearance = (element) => {
   const minThickness = AR_CONFIG.WCAG_22_FOCUS_INDICATOR_MIN_THICKNESS_PX;
   const minArea = perimeter * minThickness;
   const focusIndicatorArea = outlineWidth > 0 ? perimeter * outlineWidth : 0;
+  const backdrop = getOutlineBackdrop(element, outlineOffset);
   let contrastRatio = 0;
   if (outlineColor && outlineColor !== "transparent") {
-    const bgColor = getEffectiveBackgroundColorOfElement(element);
-    const outlineRgba = blendColors(
-      parseCssColorString(outlineColor),
-      bgColor
+    contrastRatio = lowestContrast(
+      parseCssColorString(
+        outlineColor.trim().toLowerCase() === "currentcolor" ? window.getComputedStyle(element).color : outlineColor
+      ),
+      backdrop
     );
-    contrastRatio = getContrastRatioBetweenColors(outlineRgba, bgColor);
   }
   const boxShadow = focusedStyle.boxShadow;
   const hasBoxShadowIndicator = Boolean(boxShadow) && !/(?:^|\s)none$/i.test(boxShadow.trim());
   const meetsMinArea = focusIndicatorArea >= minArea || outlineWidth >= minThickness || hasBoxShadowIndicator;
   const meetsContrast = contrastRatio >= AR_CONFIG.WCAG_22_FOCUS_INDICATOR_MIN_CONTRAST;
-  const hasFocusIndicator = outlineStyle !== "none" && outlineWidth > 0 || hasBoxShadowIndicator;
+  const indicatorState = focusIndicatorStateOf(element);
+  const isIndicatorRemoved = indicatorState.outlineSuppressed && !indicatorState.hasReplacement;
+  const hasFocusIndicator = !isIndicatorRemoved && (outlineStyle !== "none" && outlineWidth > 0 || hasBoxShadowIndicator);
   const passed = hasFocusIndicator && meetsMinArea && meetsContrast;
   return {
     passed,
@@ -1859,7 +2696,7 @@ var checkFocusAppearance = (element) => {
     wcagGuideline: "2.4.13",
     wcagLevel: "AAA",
     message: passed ? "Focus indicator meets WCAG 2.2 requirements" : hasFocusIndicator ? `Focus indicator may not meet WCAG 2.2 requirements (contrast: ${contrastRatio.toFixed(2)}:1, outline: ${outlineWidth}px)` : "No visible focus indicator detected",
-    recommendation: passed ? void 0 : !hasFocusIndicator ? "Add a visible focus indicator using outline or box-shadow. The indicator should be at least 2px thick with 3:1 contrast." : !meetsContrast ? `Increase focus indicator contrast to at least 3:1 (current: ${contrastRatio.toFixed(2)}:1)` : "Increase focus indicator thickness to at least 2 CSS pixels.",
+    recommendation: passed ? void 0 : !hasFocusIndicator ? "Add a visible focus indicator using outline or box-shadow. The indicator should be at least 2px thick with 3:1 contrast." : !meetsContrast ? `Increase focus indicator contrast to at least 3:1 (current: ${contrastRatio.toFixed(2)}:1).${describeImageBackdrop(backdrop)}` : "Increase focus indicator thickness to at least 2 CSS pixels.",
     measurements: {
       outlineWidth,
       outlineOffset,
@@ -1872,7 +2709,7 @@ var checkFocusAppearance = (element) => {
   };
 };
 var checkFocusVisible = (element) => {
-  const state = getFocusIndicatorState(element);
+  const state = focusIndicatorStateOf(element);
   const passed = !state.outlineSuppressed || state.hasReplacement;
   return {
     passed,
@@ -1889,20 +2726,21 @@ var FOCUS_FIX_ATTRIBUTE = "data-ar-focus-fix";
 var FOCUS_VARIANT_DEFAULT = "true";
 var FOCUS_VARIANT_LIGHT = "light";
 var FOCUS_VARIANT_DARK = "dark";
+var FOCUS_FIX_OUTLINE_OFFSET_PX = 2;
 var FOCUS_VARIANT_COLORS = [
   [FOCUS_VARIANT_DEFAULT, "#0056b3"],
   [FOCUS_VARIANT_LIGHT, "#ffffff"],
   [FOCUS_VARIANT_DARK, "#000000"]
 ];
 var pickFocusVariant = (element) => {
-  const background = getEffectiveBackgroundColorOfElement(element);
+  const backdrop = getOutlineBackdrop(
+    element,
+    FOCUS_FIX_OUTLINE_OFFSET_PX
+  );
   let best = FOCUS_VARIANT_DEFAULT;
   let bestRatio = 0;
   for (const [variant, color] of FOCUS_VARIANT_COLORS) {
-    const ratio = getContrastRatioBetweenColors(
-      parseCssColorString(color),
-      background
-    );
+    const ratio = lowestContrast(parseCssColorString(color), backdrop);
     if (ratio >= AR_CONFIG.WCAG_22_FOCUS_INDICATOR_MIN_CONTRAST) return variant;
     if (ratio > bestRatio) {
       best = variant;
@@ -1946,7 +2784,7 @@ var ensureFocusFixStyle = (element, scope) => {
   style.textContent = `
         [${FOCUS_FIX_ATTRIBUTE}]:focus-visible {
           outline: 3px solid #0056b3 !important;
-          outline-offset: 2px !important;
+          outline-offset: ${FOCUS_FIX_OUTLINE_OFFSET_PX}px !important;
           box-shadow: 0 0 0 4px rgba(0, 86, 179, 0.25) !important;
         }
         [${FOCUS_FIX_ATTRIBUTE}="${FOCUS_VARIANT_LIGHT}"]:focus-visible {
@@ -2092,20 +2930,43 @@ var applyWCAG22Fixes = (results, options) => {
 var scanCacheDepth = 0;
 var renderedCache = /* @__PURE__ */ new WeakMap();
 var neighbourCache = /* @__PURE__ */ new WeakMap();
+var pointerTargetCache = /* @__PURE__ */ new WeakMap();
+var focusIndicatorStateCache = /* @__PURE__ */ new WeakMap();
+var resetScanCaches = () => {
+  renderedCache = /* @__PURE__ */ new WeakMap();
+  neighbourCache = /* @__PURE__ */ new WeakMap();
+  pointerTargetCache = /* @__PURE__ */ new WeakMap();
+  focusIndicatorStateCache = /* @__PURE__ */ new WeakMap();
+};
+var readFocusIndicatorState = (element) => {
+  const state = getFocusIndicatorState(element);
+  if (!state.outlineSuppressed || state.hasReplacement) return state;
+  return probeFocus(element)?.hasIndicator ? { ...state, hasReplacement: true } : state;
+};
+var focusIndicatorStateOf = (element) => {
+  if (scanCacheDepth === 0) return readFocusIndicatorState(element);
+  const known = focusIndicatorStateCache.get(element);
+  if (known) return known;
+  const state = readFocusIndicatorState(element);
+  focusIndicatorStateCache.set(element, state);
+  return state;
+};
+var pointerTargetOf = (element) => {
+  if (scanCacheDepth === 0) return getPointerTarget(element);
+  const known = pointerTargetCache.get(element);
+  if (known) return known;
+  const target = getPointerTarget(element);
+  pointerTargetCache.set(element, target);
+  return target;
+};
 var withScanCache = (run) => {
-  if (scanCacheDepth === 0) {
-    renderedCache = /* @__PURE__ */ new WeakMap();
-    neighbourCache = /* @__PURE__ */ new WeakMap();
-  }
+  if (scanCacheDepth === 0) resetScanCaches();
   scanCacheDepth += 1;
   try {
     return run();
   } finally {
     scanCacheDepth -= 1;
-    if (scanCacheDepth === 0) {
-      renderedCache = /* @__PURE__ */ new WeakMap();
-      neighbourCache = /* @__PURE__ */ new WeakMap();
-    }
+    if (scanCacheDepth === 0) resetScanCaches();
   }
 };
 var isElementRendered = (element) => {
@@ -2117,25 +2978,6 @@ var isElementRendered = (element) => {
     return rendered;
   }
   return computeElementRendered(element);
-};
-var computeElementRendered = (element) => {
-  const ownStyle = window.getComputedStyle(element);
-  if (ownStyle.visibility === "hidden" || ownStyle.visibility === "collapse") {
-    return false;
-  }
-  let node = element;
-  while (node) {
-    if (window.getComputedStyle(node).display === "none") {
-      return false;
-    }
-    if (node.parentElement) {
-      node = node.parentElement;
-    } else {
-      const rootNode = node.getRootNode();
-      node = typeof ShadowRoot !== "undefined" && rootNode instanceof ShadowRoot ? rootNode.host : null;
-    }
-  }
-  return true;
 };
 var collectWCAG22Results = (root, includeShadowDOM) => {
   const results = [];
@@ -2150,6 +2992,7 @@ var collectWCAG22Results = (root, includeShadowDOM) => {
       continue;
     }
     results.push(checkTargetSize(element));
+    if (!isKeyboardFocusable(element)) continue;
     results.push(checkFocusVisible(element));
     results.push(checkFocusAppearance(element));
   }
@@ -2205,6 +3048,1537 @@ var runWCAG22Checks = (root = document, includeShadowDOM = true) => withScanCach
     () => collectWCAG22Results(root, includeShadowDOM)
   )
 );
+
+// src/rules/keyboard.ts
+var FOCUSABLE_SELECTOR = 'a[href], area[href], button, input:not([type="hidden"]), select, textarea, summary, audio[controls], video[controls], [contenteditable=""], [contenteditable="true"], [tabindex]';
+var findAriaHiddenAncestor = (element) => {
+  let node = element;
+  while (node) {
+    if (node.getAttribute("aria-hidden") === "true") return node;
+    node = getComposedParent(node);
+  }
+  return null;
+};
+var describeAncestor = (element, ancestor) => {
+  if (ancestor === element) return "the element itself";
+  const tagName = ancestor.tagName.toLowerCase();
+  return ancestor.id ? `<${tagName} id="${ancestor.id}">` : `<${tagName}>`;
+};
+var checkFocusableInAriaHidden = (element) => {
+  const hiddenAncestor = findAriaHiddenAncestor(element);
+  const passed = hiddenAncestor === null;
+  return {
+    passed,
+    element,
+    criterion: "Name, Role, Value",
+    wcagGuideline: "4.1.2",
+    wcagLevel: "A",
+    severity: "Critical",
+    message: hiddenAncestor ? `Keyboard-focusable element is hidden from assistive technology by aria-hidden="true" on ${describeAncestor(element, hiddenAncestor)}` : "Keyboard-focusable element is exposed to assistive technology",
+    recommendation: passed ? void 0 : 'A screen reader user reaches this element with Tab and hears nothing. Remove aria-hidden="true" if the element is meant to be used, or take the element out of the focus order with tabindex="-1", the disabled attribute, the inert attribute or display: none.'
+  };
+};
+var readTabindex = (element) => {
+  const value = element.getAttribute("tabindex");
+  if (value === null) return null;
+  const parsed = parseInt(value, 10);
+  return Number.isNaN(parsed) ? null : parsed;
+};
+var checkPositiveTabindex = (element) => {
+  const tabindex = readTabindex(element);
+  const passed = tabindex === null || tabindex <= 0;
+  return {
+    passed,
+    element,
+    criterion: "Focus Order",
+    wcagGuideline: "2.4.3",
+    wcagLevel: "A",
+    severity: "Moderate",
+    message: passed ? "Element follows the document focus order" : `Positive tabindex="${tabindex}" moves the element ahead of the rest of the page in the focus order`,
+    recommendation: passed ? void 0 : 'Elements with a positive tabindex receive focus before everything else, whatever their place on the page. Use tabindex="0" and put the element where it belongs in the DOM order.'
+  };
+};
+var documentHasLayout = (element) => {
+  const rect = element.ownerDocument.documentElement.getBoundingClientRect();
+  return rect.width > 0 && rect.height > 0;
+};
+var checkFocusStopRendered = (element) => {
+  const passed = !documentHasLayout(element) || getPointerTarget(element).state !== "empty" || probeFocus(element)?.hasBox === true;
+  return {
+    passed,
+    element,
+    criterion: "Focus Visible",
+    wcagGuideline: "2.4.7",
+    wcagLevel: "AA",
+    severity: "Critical",
+    message: passed ? "Keyboard-focusable element has a rendered box" : "Keyboard focus lands on an element with no rendered box, so the user cannot see where the focus is",
+    recommendation: passed ? void 0 : 'The element and its content measure 0 by 0 pixels but it is still in the focus order. Take it out of the focus order while it is unused (tabindex="-1", the disabled attribute, the inert attribute or display: none), or give it visible content.'
+  };
+};
+var runKeyboardChecks = (root = document, includeShadowDOM = true) => {
+  const elements = includeShadowDOM ? querySelectorAllWithShadow(FOCUSABLE_SELECTOR, root) : Array.from(root.querySelectorAll(FOCUSABLE_SELECTOR));
+  const results = [];
+  for (const element of elements) {
+    if (!isKeyboardFocusable(element) || !computeElementRendered(element)) {
+      continue;
+    }
+    results.push(checkFocusableInAriaHidden(element));
+    results.push(checkPositiveTabindex(element));
+    results.push(checkFocusStopRendered(element));
+  }
+  return results;
+};
+
+// src/rules/accname.ts
+var NAME_DEPTH_LIMIT = 12;
+var TEXT_NODE = 3;
+var ELEMENT_NODE = 1;
+var NO_NAME_FROM_CONTENT_ROLES = /* @__PURE__ */ new Set([
+  "combobox",
+  "listbox",
+  "slider",
+  "spinbutton",
+  "textbox",
+  "searchbox",
+  "scrollbar",
+  "progressbar",
+  "img"
+]);
+var SELF_NAMING_INPUT_TYPES = /* @__PURE__ */ new Set([
+  "submit",
+  "reset"
+]);
+var VALUE_NAMED_INPUT_TYPES = /* @__PURE__ */ new Set([
+  "button",
+  "submit",
+  "reset"
+]);
+var cleanText = (text) => (text ?? "").replace(/\s+/g, " ").trim();
+var roleOf = (element) => cleanText(element.getAttribute("role")).toLowerCase().split(" ")[0] ?? "";
+var isSkippedInName = (element) => {
+  if (element.getAttribute("aria-hidden") === "true") return true;
+  const style = window.getComputedStyle(element);
+  return style.display === "none" || style.visibility === "hidden";
+};
+var readPseudoStyle = (element, pseudo) => {
+  try {
+    return window.getComputedStyle(element, pseudo);
+  } catch {
+    return null;
+  }
+};
+var generatedText = (element, pseudo) => {
+  const content = readPseudoStyle(element, pseudo)?.content ?? "";
+  if (!content || content === "none" || content === "normal") return "";
+  const alternative = content.match(
+    /\/\s*(["'])(.*?)\1\s*$/
+  );
+  if (alternative) return alternative[2];
+  return Array.from(content.matchAll(/(["'])((?:\\.|(?!\1).)*)\1/g)).map((match) => match[2]).join("").replace(/[\uE000-\uF8FF]/g, "");
+};
+var svgTitle = (element) => {
+  const title = Array.from(element.children).find(
+    (child) => child.tagName.toLowerCase() === "title"
+  );
+  return cleanText(title?.textContent);
+};
+var embeddedControlValue = (element) => {
+  const tagName = element.tagName.toLowerCase();
+  const role = roleOf(element);
+  if (tagName === "select") {
+    const selected = Array.from(
+      element.selectedOptions ?? []
+    )[0];
+    return cleanText(selected?.textContent);
+  }
+  if (tagName === "textarea" || role === "textbox") {
+    return cleanText(
+      element.value ?? element.textContent
+    );
+  }
+  if (tagName === "input") {
+    const type = cleanText(element.getAttribute("type")).toLowerCase();
+    if (["checkbox", "radio", "hidden", "file", "password"].includes(type)) {
+      return "";
+    }
+    return cleanText(element.value);
+  }
+  if (role === "slider" || role === "spinbutton") {
+    return cleanText(
+      element.getAttribute("aria-valuetext") ?? element.getAttribute("aria-valuenow")
+    );
+  }
+  return null;
+};
+var ownedElements = (element) => {
+  const scope = element.getRootNode();
+  if (typeof scope.getElementById !== "function") return [];
+  return cleanText(element.getAttribute("aria-owns")).split(" ").filter(Boolean).map((id) => scope.getElementById(id)).filter((owned) => owned !== null);
+};
+var contentText = (element, depth, subject) => {
+  const parts = [generatedText(element, "::before")];
+  const slotted = element.tagName.toLowerCase() === "slot" ? element.assignedNodes?.({ flatten: true }) ?? [] : [];
+  const children = [
+    ...slotted.length > 0 ? slotted : Array.from((element.shadowRoot ?? element).childNodes),
+    ...ownedElements(element)
+  ];
+  for (const node of children) {
+    if (node.nodeType === TEXT_NODE) {
+      parts.push(node.textContent ?? "");
+    } else if (node.nodeType === ELEMENT_NODE) {
+      parts.push(textAlternative(node, depth + 1, false, subject));
+    }
+  }
+  parts.push(generatedText(element, "::after"));
+  return cleanText(parts.join(" "));
+};
+var referencedText = (element, subject) => {
+  const scope = element.getRootNode();
+  if (typeof scope.getElementById !== "function") return "";
+  return cleanText(
+    cleanText(element.getAttribute("aria-labelledby")).split(" ").filter(Boolean).map((id) => {
+      const target = scope.getElementById(id);
+      if (!target) return "";
+      return target === element ? ownText(target, 0, subject) : textAlternative(target, 0, true, subject, false);
+    }).join(" ")
+  );
+};
+var ownText = (element, depth, subject) => {
+  const label = cleanText(element.getAttribute("aria-label"));
+  if (label) return label;
+  const tagName = element.tagName.toLowerCase();
+  if (tagName === "img" || tagName === "area") {
+    return cleanText(element.getAttribute("alt")) || cleanText(element.getAttribute("title"));
+  }
+  if (tagName === "svg") {
+    return svgTitle(element) || cleanText(element.getAttribute("title"));
+  }
+  if (element !== subject) {
+    const embedded = embeddedControlValue(element);
+    if (embedded !== null) return embedded;
+  }
+  return contentText(element, depth, subject) || cleanText(element.getAttribute("title"));
+};
+var textAlternative = (element, depth, isReferenced, subject, followsLabelledBy = true) => {
+  if (depth > NAME_DEPTH_LIMIT) return "";
+  if (!isReferenced && isSkippedInName(element)) return "";
+  if (followsLabelledBy && element !== subject) {
+    const referenced = referencedText(element, subject);
+    if (referenced) return referenced;
+  }
+  return ownText(element, depth, subject);
+};
+var labelText = (element) => {
+  const labels = Array.from(
+    element.labels ?? []
+  );
+  if (labels.length === 0) {
+    const scope = element.getRootNode();
+    if (element.id && typeof scope.querySelectorAll === "function") {
+      for (const label of Array.from(scope.querySelectorAll("label"))) {
+        if (label.getAttribute("for") === element.id) labels.push(label);
+      }
+    }
+    const wrapping = element.closest("label");
+    if (wrapping && !labels.includes(wrapping)) labels.push(wrapping);
+  }
+  return cleanText(
+    labels.map((label) => textAlternative(label, 0, true, element)).join(" ")
+  );
+};
+var fieldName = (element) => {
+  const tagName = element.tagName.toLowerCase();
+  const type = cleanText(element.getAttribute("type")).toLowerCase();
+  const label = labelText(element);
+  if (label) return { name: label, source: "label" };
+  if (tagName === "input" && type === "image") {
+    const alt = cleanText(element.getAttribute("alt"));
+    if (alt) return { name: alt, source: "alt" };
+  }
+  if (tagName === "input" && VALUE_NAMED_INPUT_TYPES.has(type)) {
+    const value = cleanText(element.getAttribute("value")) || (SELF_NAMING_INPUT_TYPES.has(type) ? type : "");
+    if (value) return { name: value, source: "value" };
+  }
+  const title = cleanText(element.getAttribute("title"));
+  if (title) return { name: title, source: "title" };
+  const placeholder = cleanText(element.getAttribute("placeholder"));
+  return placeholder ? { name: placeholder, source: "placeholder" } : { name: "", source: "none" };
+};
+var computeAccessibleName = (element) => {
+  const referenced = referencedText(element, element);
+  if (referenced) return { name: referenced, source: "aria-labelledby" };
+  const label = cleanText(element.getAttribute("aria-label"));
+  if (label) return { name: label, source: "aria-label" };
+  const tagName = element.tagName.toLowerCase();
+  if (tagName === "input" || tagName === "select" || tagName === "textarea") {
+    return fieldName(element);
+  }
+  if (tagName === "img" || tagName === "area" || tagName === "svg") {
+    const alternative = ownText(element, 0, element);
+    return alternative ? { name: alternative, source: tagName === "svg" ? "content" : "alt" } : { name: "", source: "none" };
+  }
+  const title = cleanText(element.getAttribute("title"));
+  if (!NO_NAME_FROM_CONTENT_ROLES.has(roleOf(element))) {
+    const content = contentText(element, 0, element);
+    if (content) return { name: content, source: "content" };
+  }
+  return title ? { name: title, source: "title" } : { name: "", source: "none" };
+};
+var getAccessibleName = (element) => computeAccessibleName(element).name;
+
+// src/rules/content.ts
+var TEXT_CONTRAST_NORMAL = 4.5;
+var TEXT_CONTRAST_LARGE = 3;
+var MIN_TEXT_BOX_PX = 2;
+var IMAGE_SELECTOR = 'img, area[href], input[type="image"], [role="img"]';
+var NAMED_CONTROL_SELECTOR = 'button, a[href], summary, select, textarea, input:not([type="hidden"]):not([type="image"]), [role="button"], [role="link"], [role="checkbox"], [role="radio"], [role="switch"], [role="tab"], [role="menuitem"], [role="combobox"], [role="textbox"], [role="slider"]';
+var clean = cleanText;
+var isDecorative = (element) => {
+  const role = clean(element.getAttribute("role")).toLowerCase();
+  return role === "presentation" || role === "none";
+};
+var describeTag = (element) => {
+  const role = element.getAttribute("role");
+  const tagName = element.tagName.toLowerCase();
+  return role ? `<${tagName} role="${role}">` : `<${tagName}>`;
+};
+var checkImageAlternative = (element) => {
+  const tagName = element.tagName.toLowerCase();
+  const isMarkedDecorative = isDecorative(element) || tagName === "img" && element.getAttribute("alt") === "";
+  const passed = isMarkedDecorative || getAccessibleName(element) !== "";
+  return {
+    passed,
+    element,
+    criterion: "Non-text Content",
+    wcagGuideline: "1.1.1",
+    wcagLevel: "A",
+    severity: "Critical",
+    message: passed ? "Image has a text alternative or is marked as decorative" : `Image ${describeTag(element)} has no text alternative`,
+    recommendation: passed ? void 0 : 'Add an alt attribute that says what the image shows or does. Use alt="" only for an image that is purely decorative.'
+  };
+};
+var checkControlName = (element) => {
+  const passed = getAccessibleName(element) !== "";
+  const tagName = element.tagName.toLowerCase();
+  const isField = tagName === "input" || tagName === "select" || tagName === "textarea";
+  return {
+    passed,
+    element,
+    criterion: "Name, Role, Value",
+    wcagGuideline: "4.1.2",
+    wcagLevel: "A",
+    severity: "Critical",
+    message: passed ? "Control has an accessible name" : `Control ${describeTag(element)} has no accessible name`,
+    recommendation: passed ? void 0 : isField ? "Connect a visible label with <label for>, or add aria-label or aria-labelledby. A placeholder alone disappears when the user types." : "Add visible text, an alt attribute on the image inside it, or aria-label, so a screen reader can announce what the control does."
+  };
+};
+var hasOwnText = (element) => Array.from(element.childNodes).some(
+  (node) => node.nodeType === 3 && clean(node.textContent) !== ""
+);
+var isFadedOut = (element) => {
+  let node = element;
+  while (node) {
+    if (parseFloat(window.getComputedStyle(node).opacity) === 0) return true;
+    node = getComposedParent(node);
+  }
+  return false;
+};
+var isTextMeasurable = (element) => {
+  if (element.disabled === true) return false;
+  if (element.closest('[aria-disabled="true"], [inert]')) return false;
+  if (!computeElementRendered(element) || isFadedOut(element)) return false;
+  const target = getPointerTarget(element);
+  return target.state === "visible" && target.rect.width >= MIN_TEXT_BOX_PX && target.rect.height >= MIN_TEXT_BOX_PX;
+};
+var formatColor = (color) => `rgb(${Math.round(color[0])}, ${Math.round(color[1])}, ${Math.round(color[2])})`;
+var fade = (color, behind, opacity) => blendColors([color[0], color[1], color[2], opacity], behind);
+var applyOpacity = (element, source, text, background) => {
+  let shownText = text;
+  let shownBackground = background;
+  let node = element;
+  while (node) {
+    const opacity = parseFloat(window.getComputedStyle(node).opacity);
+    const parent = getComposedParent(node);
+    if (opacity < 1) {
+      const behind = parent ? getBackdrop(parent, element).colors[0] : [255, 255, 255, 1];
+      shownText = fade(shownText, behind, opacity);
+      if (source && (node === source || node.contains(source))) {
+        shownBackground = fade(shownBackground, behind, opacity);
+      }
+    }
+    node = parent;
+  }
+  return [shownText, shownBackground];
+};
+var measureContrast = (element, textColor, subject) => {
+  const backdrop = getBackdrop(element, element);
+  const pairs = backdrop.colors.map(
+    (background) => applyOpacity(
+      element,
+      backdrop.source,
+      blendColors(textColor, background),
+      background
+    )
+  );
+  const ratios = pairs.map(
+    ([text, background]) => getContrastRatioBetweenColors(text, background)
+  );
+  const ratio = backdrop.isExact ? Math.min(...ratios) : Math.max(...ratios);
+  const required = isTextLargeForWCAG(element) ? TEXT_CONTRAST_LARGE : TEXT_CONTRAST_NORMAL;
+  const isUnmeasured = backdrop.hasImage && !backdrop.isImageMeasured;
+  const passed = textColor[3] === 0 || !isUnmeasured && ratio >= required;
+  const [worstText, worstBackground] = pairs[ratios.indexOf(ratio)];
+  const base = {
+    passed,
+    element,
+    criterion: "Contrast (Minimum)",
+    wcagGuideline: "1.4.3",
+    wcagLevel: "AA"
+  };
+  if (!passed && isUnmeasured) {
+    return {
+      unmeasuredSource: backdrop.source,
+      result: {
+        ...base,
+        severity: "Info",
+        message: `${subject} contrast could not be measured: the background image behind it cannot be read`,
+        recommendation: `Check by eye that the text has a contrast of at least ${required}:1 against every part of the image it covers.`
+      }
+    };
+  }
+  return {
+    unmeasuredSource: null,
+    result: {
+      ...base,
+      severity: "Moderate",
+      message: passed ? `${subject} contrast meets the minimum` : `${subject} contrast is ${ratio.toFixed(2)}:1, below the required ${required}:1 (${formatColor(worstText)} on ${formatColor(worstBackground)})`,
+      recommendation: passed ? void 0 : `Darken or lighten the text or its background until the contrast is at least ${required}:1.`
+    }
+  };
+};
+var measureTextContrast = (element) => measureContrast(
+  element,
+  parseCssColorString(window.getComputedStyle(element).color),
+  "Text"
+);
+var readPlaceholderColor = (element) => {
+  const style = readPseudoStyle(element, "::placeholder") ?? window.getComputedStyle(element);
+  const color = parseCssColorString(style.color);
+  const opacity = parseFloat(style.opacity);
+  return [
+    color[0],
+    color[1],
+    color[2],
+    color[3] * (Number.isNaN(opacity) ? 1 : opacity)
+  ];
+};
+var measurePlaceholderContrast = (element) => measureContrast(element, readPlaceholderColor(element), "Placeholder text");
+var checkTextContrast = (element) => measureTextContrast(element).result;
+var checkPlaceholderContrast = (element) => measurePlaceholderContrast(element).result;
+var showsPlaceholder = (element) => clean(element.getAttribute("placeholder")) !== "" && (element.value ?? "") === "";
+var collect = (selector, root, includeShadowDOM) => includeShadowDOM ? querySelectorAllWithShadow(selector, root) : Array.from(root.querySelectorAll(selector));
+var runContentChecks = (root = document, includeShadowDOM = true) => {
+  const results = [];
+  for (const element of collect(IMAGE_SELECTOR, root, includeShadowDOM)) {
+    if (isHiddenFromAssistiveTechnology(element)) continue;
+    results.push(checkImageAlternative(element));
+  }
+  for (const element of collect(
+    NAMED_CONTROL_SELECTOR,
+    root,
+    includeShadowDOM
+  )) {
+    if (isHiddenFromAssistiveTechnology(element)) continue;
+    results.push(checkControlName(element));
+  }
+  const unmeasured = /* @__PURE__ */ new Set();
+  const addContrast = (measurement) => {
+    if (measurement.unmeasuredSource) {
+      if (unmeasured.has(measurement.unmeasuredSource)) return;
+      unmeasured.add(measurement.unmeasuredSource);
+    }
+    results.push(measurement.result);
+  };
+  for (const element of collect("body *", root, includeShadowDOM)) {
+    if (!isTextMeasurable(element)) continue;
+    if (hasOwnText(element)) addContrast(measureTextContrast(element));
+    if (showsPlaceholder(element)) {
+      addContrast(measurePlaceholderContrast(element));
+    }
+  }
+  return results;
+};
+
+// src/rules/findings.ts
+var toCheckResult = (finding) => ({
+  passed: false,
+  element: finding.element,
+  ...finding.relatedElements ? { relatedElements: finding.relatedElements } : {},
+  criterion: finding.criterion,
+  wcagGuideline: finding.guideline,
+  wcagLevel: finding.level ?? "A",
+  severity: finding.severity,
+  message: finding.message,
+  recommendation: finding.recommendation
+});
+var tagOf = (element) => element.tagName.toLowerCase();
+var describeElementTag = (element) => {
+  const role = element.getAttribute("role");
+  return role ? `<${tagOf(element)} role="${role}">` : `<${tagOf(element)}>`;
+};
+
+// src/rules/aa.ts
+var MIN_ZOOM_SCALE = 2;
+var MIN_FOREIGN_LETTERS = 40;
+var FOREIGN_SHARE = 0.9;
+var LANGUAGE_TAG = /^[a-z]{2,3}(-[a-z0-9]{2,8})*$/i;
+var VIDEO_HOSTS = /(?:youtube(?:-nocookie)?\.com\/embed|player\.vimeo\.com\/video|dailymotion\.com\/embed|facebook\.com\/plugins\/video|wistia\.(?:com|net)\/embed)/i;
+var LANGUAGE_EXEMPT_TAGS = /* @__PURE__ */ new Set([
+  "html",
+  "script",
+  "style",
+  "noscript",
+  "template",
+  "textarea",
+  "code",
+  "pre",
+  "kbd",
+  "samp"
+]);
+var SCRIPT_PATTERNS = [
+  ["latin", /[A-Za-z\u00C0-\u024F]/g],
+  ["hebrew", /[\u0590-\u05FF]/g],
+  ["arabic", /[\u0600-\u06FF]/g],
+  ["cyrillic", /[\u0400-\u04FF]/g],
+  ["greek", /[\u0370-\u03FF]/g],
+  ["cjk", /[\u3040-\u30FF\u4E00-\u9FFF\uAC00-\uD7AF]/g]
+];
+var LANGUAGE_SCRIPTS = {
+  he: "hebrew",
+  iw: "hebrew",
+  yi: "hebrew",
+  ar: "arabic",
+  fa: "arabic",
+  ur: "arabic",
+  ru: "cyrillic",
+  uk: "cyrillic",
+  bg: "cyrillic",
+  sr: "cyrillic",
+  el: "greek",
+  zh: "cjk",
+  ja: "cjk",
+  ko: "cjk"
+};
+var parseViewport = (content) => {
+  const settings = {};
+  for (const part of content.split(/[,;]/)) {
+    const [key, value] = part.split("=");
+    if (key && value) settings[key.trim().toLowerCase()] = value.trim();
+  }
+  return settings;
+};
+var checkViewportZoom = (owner) => {
+  const meta = owner.querySelector('meta[name="viewport" i]');
+  if (!meta) return [];
+  const settings = parseViewport(
+    meta.getAttribute("content") ?? ""
+  );
+  const scalable = (settings["user-scalable"] ?? "").toLowerCase();
+  const maximum = parseFloat(settings["maximum-scale"] ?? "");
+  const blocksZoom = scalable === "no" || scalable === "0" || !Number.isNaN(maximum) && maximum < MIN_ZOOM_SCALE;
+  if (!blocksZoom) return [];
+  return [
+    {
+      element: meta,
+      guideline: "1.4.4",
+      criterion: "Resize Text",
+      level: "AA",
+      severity: "Critical",
+      message: "The viewport meta tag stops the user from zooming to 200%",
+      recommendation: "Remove user-scalable=no and any maximum-scale below 2 from the viewport meta tag."
+    }
+  ];
+};
+var labelTextFindings = (element) => {
+  const tag = tagOf(element);
+  if (tag !== "label" && tag !== "legend") return [];
+  if (getAccessibleName(element) !== "") return [];
+  return [
+    {
+      element,
+      guideline: "2.4.6",
+      criterion: "Headings and Labels",
+      level: "AA",
+      severity: "Moderate",
+      message: `<${tag}> is empty`,
+      recommendation: "Write text that describes the field or the group, or remove the empty element."
+    }
+  ];
+};
+var scriptOfLanguage = (lang) => LANGUAGE_SCRIPTS[lang.toLowerCase().split("-")[0]] ?? "latin";
+var inheritedLanguage = (element) => {
+  let node = element;
+  while (node) {
+    const lang = cleanText(node.getAttribute("lang"));
+    if (lang) return lang;
+    node = getComposedParent(node);
+  }
+  return "";
+};
+var ownTextOf = (element) => Array.from(element.childNodes).filter((node) => node.nodeType === 3).map((node) => node.textContent ?? "").join(" ");
+var dominantScript = (text) => {
+  let total = 0;
+  let best = null;
+  for (const [script, pattern] of SCRIPT_PATTERNS) {
+    const count = (text.match(pattern) ?? []).length;
+    total += count;
+    if (!best || count > best[1]) best = [script, count];
+  }
+  return best ? [best[0], best[1], total] : null;
+};
+var languageFindings = (element) => {
+  const tag = tagOf(element);
+  if (LANGUAGE_EXEMPT_TAGS.has(tag)) return [];
+  const declared = element.getAttribute("lang");
+  if (declared !== null && !LANGUAGE_TAG.test(cleanText(declared))) {
+    return [
+      {
+        element,
+        guideline: "3.1.2",
+        criterion: "Language of Parts",
+        level: "AA",
+        severity: "Moderate",
+        message: `lang="${declared}" is not a valid language tag`,
+        recommendation: 'Use a valid language tag such as lang="en" or lang="he".'
+      }
+    ];
+  }
+  const language = inheritedLanguage(element);
+  if (!language) return [];
+  const measured = dominantScript(
+    ownTextOf(element)
+  );
+  if (!measured) return [];
+  const [script, count, total] = measured;
+  if (count < MIN_FOREIGN_LETTERS || count / total < FOREIGN_SHARE || script === scriptOfLanguage(language)) {
+    return [];
+  }
+  return [
+    {
+      element,
+      guideline: "3.1.2",
+      criterion: "Language of Parts",
+      level: "AA",
+      severity: "Minor",
+      message: `Text is written in ${script} script but is marked as lang="${language}"`,
+      recommendation: "Add a lang attribute with the language of this passage, so a screen reader switches to the right voice."
+    }
+  ];
+};
+var embeddedVideoFindings = (element) => {
+  if (tagOf(element) !== "iframe") return [];
+  const source = element.getAttribute("src") ?? element.getAttribute("data-src") ?? "";
+  if (!VIDEO_HOSTS.test(source) || /[?&]cc_load_policy=1\b/.test(source)) {
+    return [];
+  }
+  return [
+    {
+      element,
+      guideline: "1.2.2",
+      criterion: "Captions (Prerecorded)",
+      severity: "Info",
+      message: "Embedded video: its captions cannot be checked from the page",
+      recommendation: "Open the video and check that it has captions for all spoken content. For YouTube, cc_load_policy=1 in the embed address turns them on by default."
+    }
+  ];
+};
+
+// src/rules/interaction.ts
+var INTERACTIVE_ROLES = /* @__PURE__ */ new Set([
+  "button",
+  "link",
+  "checkbox",
+  "radio",
+  "switch",
+  "tab",
+  "menuitem",
+  "menuitemcheckbox",
+  "menuitemradio",
+  "option",
+  "combobox",
+  "slider",
+  "spinbutton",
+  "textbox",
+  "searchbox",
+  "treeitem"
+]);
+var NATIVE_FOCUSABLE_SELECTOR = "a[href], area[href], button, input, select, textarea, summary, iframe, audio[controls], video[controls], [contenteditable='true'], [contenteditable='']";
+var OPERABLE_SELECTOR = `${NATIVE_FOCUSABLE_SELECTOR}, [tabindex]`;
+var POINTER_EXEMPT_SELECTOR = "label, summary, option, optgroup, details, html, body";
+var CLICK_EVENTS = /* @__PURE__ */ new Set([
+  "click",
+  "mousedown",
+  "mouseup",
+  "pointerdown",
+  "pointerup",
+  "touchstart",
+  "touchend"
+]);
+var clickListeners = /* @__PURE__ */ new WeakSet();
+var originalAddEventListener = null;
+var eventTargetClass = () => typeof window === "undefined" ? void 0 : window.EventTarget;
+var trackClickListeners = () => {
+  const target = eventTargetClass();
+  if (originalAddEventListener || !target) return;
+  const original = target.prototype.addEventListener;
+  originalAddEventListener = original;
+  target.prototype.addEventListener = function(type, listener, options) {
+    if (listener && CLICK_EVENTS.has(type)) clickListeners.add(this);
+    original.call(this, type, listener, options);
+  };
+};
+var stopTrackingClickListeners = () => {
+  delegatedReadAt = -Infinity;
+  const target = eventTargetClass();
+  if (!originalAddEventListener || !target) return;
+  target.prototype.addEventListener = originalAddEventListener;
+  originalAddEventListener = null;
+  clickListeners = /* @__PURE__ */ new WeakSet();
+};
+var DELEGATION_CACHE_MS = 1e3;
+var HANDLER_ATTRIBUTES = [
+  "ng-click",
+  "data-ng-click",
+  "@click",
+  "v-on:click",
+  "x-on:click",
+  "wire:click",
+  "hx-get",
+  "hx-post",
+  "hx-put",
+  "hx-delete",
+  "hx-patch",
+  "data-toggle",
+  "data-bs-toggle",
+  "data-dismiss",
+  "data-bs-dismiss",
+  "data-fancybox"
+];
+var STIMULUS_CLICK = /(^|\s)(click->|[\w-]+#)/;
+var delegatedClicks = [];
+var delegatedReadAt = -Infinity;
+var getJQuery = () => window.jQuery;
+var readJQueryClicks = (jquery, node) => {
+  try {
+    const events = jquery._data?.(node, "events");
+    if (!events) return [];
+    return Object.keys(events).filter((type) => CLICK_EVENTS.has(type)).flatMap((type) => events[type] ?? []);
+  } catch {
+    return [];
+  }
+};
+var hasJQueryClick = (element) => {
+  const jquery = getJQuery();
+  if (typeof jquery?._data !== "function") return false;
+  return readJQueryClicks(jquery, element).some(
+    (handler) => !handler.selector
+  );
+};
+var readDelegatedClicks = (owner) => {
+  const jquery = getJQuery();
+  if (typeof jquery?._data !== "function") return [];
+  const hosts = [owner, ...Array.from(owner.querySelectorAll("*"))];
+  return hosts.flatMap(
+    (host) => readJQueryClicks(jquery, host).flatMap(
+      (handler) => handler.selector ? [{ host, selector: handler.selector }] : []
+    )
+  );
+};
+var matchesSafely = (element, selector) => {
+  try {
+    return element.matches(selector);
+  } catch {
+    return false;
+  }
+};
+var hasDelegatedClick = (element) => {
+  const time = Date.now();
+  if (time - delegatedReadAt > DELEGATION_CACHE_MS) {
+    delegatedClicks = readDelegatedClicks(element.ownerDocument);
+    delegatedReadAt = time;
+  }
+  return delegatedClicks.some(
+    (entry) => entry.host.contains(element) && matchesSafely(element, entry.selector)
+  );
+};
+var hasHandlerAttribute = (element) => HANDLER_ATTRIBUTES.some(
+  (name) => element.hasAttribute(name)
+) || STIMULUS_CLICK.test(element.getAttribute("data-action") ?? "");
+var hasFrameworkClick = (element) => {
+  const propsKey = Object.keys(element).find(
+    (key) => key.startsWith("__reactProps$") || key.startsWith("__reactEventHandlers$")
+  );
+  if (propsKey) {
+    const props = element[propsKey];
+    if (typeof props?.onClick === "function") return true;
+  }
+  if (typeof element.$$click === "function")
+    return true;
+  const vueInvokers = element._vei;
+  return vueInvokers !== void 0 && "onClick" in vueInvokers;
+};
+var startsPointerCursor = (element) => {
+  if (window.getComputedStyle(element).cursor !== "pointer") return false;
+  const parent = getComposedParent(element);
+  return !parent || window.getComputedStyle(parent).cursor !== "pointer";
+};
+var getClickSignal = (element) => {
+  if (element.hasAttribute("onclick") || typeof element.onclick === "function") {
+    return "onclick";
+  }
+  const role = cleanText(element.getAttribute("role")).toLowerCase();
+  if (INTERACTIVE_ROLES.has(role)) return "role";
+  if (clickListeners.has(element)) return "listener";
+  if (hasJQueryClick(element)) return "jquery";
+  if (hasDelegatedClick(element)) return "delegated";
+  if (hasFrameworkClick(element)) return "framework";
+  if (hasHandlerAttribute(element)) return "attribute";
+  return startsPointerCursor(element) ? "cursor" : null;
+};
+var isKeyboardOperable = (element) => element.hasAttribute("tabindex") || element.matches(NATIVE_FOCUSABLE_SELECTOR) || element.closest(OPERABLE_SELECTOR) !== null || element.querySelector(OPERABLE_SELECTOR) !== null;
+var SIGNAL_REASONS = {
+  onclick: "has an onclick handler",
+  role: "has an interactive role",
+  listener: "has a click listener",
+  jquery: "has a jQuery click handler",
+  delegated: "matches a delegated jQuery click handler",
+  framework: "has a framework click handler",
+  attribute: "has a click behaviour attribute",
+  cursor: "shows a pointer cursor"
+};
+var keyboardFindings = (element) => {
+  if (element.matches(POINTER_EXEMPT_SELECTOR)) return [];
+  if (element.getAttribute("aria-disabled") === "true") return [];
+  if (isKeyboardOperable(element)) return [];
+  const signal = getClickSignal(element);
+  if (!signal) return [];
+  const isCertain = signal !== "cursor";
+  return [
+    {
+      element,
+      guideline: "2.1.1",
+      criterion: "Keyboard",
+      severity: isCertain ? "Critical" : "Moderate",
+      message: isCertain ? `Clickable ${describeElementTag(element)} cannot be reached with the keyboard (it ${SIGNAL_REASONS[signal]})` : `${describeElementTag(element)} looks clickable (it ${SIGNAL_REASONS[signal]}) but cannot be reached with the keyboard`,
+      recommendation: 'Use a <button> or <a href>, or add tabindex="0" and handle the Enter and Space keys.'
+    }
+  ];
+};
+
+// src/rules/structure.ts
+var LANGUAGE_TAG2 = /^[a-z]{2,3}(-[a-z0-9]{2,8})*$/i;
+var GENERIC_LINK_TEXTS = /* @__PURE__ */ new Set([
+  "click here",
+  "here",
+  "more",
+  "read more",
+  "learn more",
+  "details",
+  "link",
+  "continue",
+  "\u05DB\u05D0\u05DF",
+  "\u05DC\u05D7\u05E5 \u05DB\u05D0\u05DF",
+  "\u05DC\u05D7\u05E6\u05D5 \u05DB\u05D0\u05DF",
+  "\u05E2\u05D5\u05D3",
+  "\u05E7\u05E8\u05D0 \u05E2\u05D5\u05D3",
+  "\u05E7\u05E8\u05D0\u05D5 \u05E2\u05D5\u05D3",
+  "\u05DC\u05DE\u05D9\u05D3\u05E2 \u05E0\u05D5\u05E1\u05E3",
+  "\u05DC\u05E4\u05E8\u05D8\u05D9\u05DD",
+  "\u05DC\u05E4\u05E8\u05D8\u05D9\u05DD \u05E0\u05D5\u05E1\u05E4\u05D9\u05DD",
+  "\u05DC\u05D4\u05DE\u05E9\u05DA",
+  "\u05D4\u05DE\u05E9\u05DA"
+]);
+var LINK_CONTEXT_SELECTOR = "p, li, td, th, dd, dt, figcaption, blockquote, h1, h2, h3, h4, h5, h6";
+var LABELLED_FIELD_SELECTOR = 'select, textarea, input:not([type="hidden"]):not([type="submit"]):not([type="reset"]):not([type="button"]):not([type="image"])';
+var PAUSE_CONTROL = /pause|stop|play|עצור|השהה|הפסק|הפעל/i;
+var AUTOPLAY_CAROUSEL_SELECTOR = '[data-bs-ride="carousel"], [data-ride="carousel"], [data-autoplay="true"], [data-autoplay="1"], [data-slick*="\\"autoplay\\":true"]';
+var KNOWN_ROLES = new Set(
+  "alert alertdialog application article banner blockquote button caption cell checkbox code columnheader combobox comment complementary contentinfo definition deletion dialog directory document emphasis feed figure form generic grid gridcell group heading img image insertion link list listbox listitem log main mark marquee math menu menubar menuitem menuitemcheckbox menuitemradio meter navigation none note option paragraph presentation progressbar radio radiogroup region row rowgroup rowheader scrollbar search searchbox separator slider spinbutton status strong subscript suggestion superscript switch tab table tablist tabpanel term textbox time timer toolbar tooltip tree treegrid treeitem".split(
+    " "
+  )
+);
+var isExposed = (element) => !isHiddenFromAssistiveTechnology(element);
+var describe = describeElementTag;
+var checkPageTitle = (owner) => cleanText(owner.title) !== "" ? [] : [
+  {
+    element: owner.documentElement,
+    guideline: "2.4.2",
+    criterion: "Page Titled",
+    severity: "Critical",
+    message: "Page has no title",
+    recommendation: "Add a <title> in the head that names the page and the site."
+  }
+];
+var checkPageLanguage = (owner) => {
+  const lang = cleanText(owner.documentElement.getAttribute("lang"));
+  if (LANGUAGE_TAG2.test(lang)) return [];
+  return [
+    {
+      element: owner.documentElement,
+      guideline: "3.1.1",
+      criterion: "Language of Page",
+      severity: "Critical",
+      message: lang ? `Page language "${lang}" is not a valid language tag` : "Page has no lang attribute on the html element",
+      recommendation: 'Set the page language on the html element, for example lang="he" or lang="en", so a screen reader uses the right voice.'
+    }
+  ];
+};
+var checkTimedRefresh = (owner) => Array.from(owner.querySelectorAll('meta[http-equiv="refresh" i]')).filter(
+  (meta) => parseFloat(meta.getAttribute("content") ?? "0") > 0
+).map((meta) => ({
+  element: meta,
+  guideline: "2.2.1",
+  criterion: "Timing Adjustable",
+  severity: "Moderate",
+  message: "Page refreshes or redirects itself after a time limit",
+  recommendation: "Remove the timed meta refresh, or let the user turn it off or extend it."
+}));
+var checkBypassBlocks = (owner) => {
+  const hasLandmark = owner.querySelector("main, [role='main']") !== null;
+  const hasHeading = owner.querySelector("h1, h2, h3, h4, h5, h6, [role='heading']") !== null;
+  const hasSkipLink = Array.from(
+    owner.querySelectorAll("a[href^='#']")
+  ).slice(0, 5).some((link) => {
+    const id = (link.getAttribute("href") ?? "").slice(1);
+    return id !== "" && owner.getElementById(id) !== null;
+  });
+  if (hasLandmark || hasHeading || hasSkipLink) return [];
+  return [
+    {
+      element: owner.documentElement,
+      guideline: "2.4.1",
+      criterion: "Bypass Blocks",
+      severity: "Moderate",
+      message: "Page has no skip link, main landmark or headings to jump past repeated content",
+      recommendation: "Add a skip link as the first focusable element, wrap the main content in <main>, or structure the page with headings."
+    }
+  ];
+};
+var checkDuplicateIds = (elements) => {
+  const groups = /* @__PURE__ */ new Map();
+  for (const element of elements) {
+    const id = element.getAttribute("id");
+    if (!id) continue;
+    const root = element.getRootNode();
+    const ids = groups.get(root) ?? /* @__PURE__ */ new Map();
+    groups.set(root, ids);
+    ids.set(id, [...ids.get(id) ?? [], element]);
+  }
+  const findings = [];
+  for (const ids of groups.values()) {
+    for (const [id, sharing] of ids) {
+      if (sharing.length < 2) continue;
+      findings.push({
+        element: sharing[0],
+        relatedElements: sharing.slice(1),
+        guideline: "4.1.1",
+        criterion: "Parsing",
+        severity: "Moderate",
+        message: `Duplicate id="${id}" on ${sharing.length} elements`,
+        recommendation: "Give every element a unique id. Labels, ARIA references and in-page links reach only the first element with a duplicated id."
+      });
+    }
+  }
+  return findings;
+};
+var headingFindings = (element) => {
+  const isHeading = /^h[1-6]$/.test(tagOf(element)) || element.getAttribute("role") === "heading";
+  if (!isHeading || getAccessibleName(element) !== "") return [];
+  return [
+    {
+      element,
+      guideline: "1.3.1",
+      criterion: "Info and Relationships",
+      severity: "Moderate",
+      message: `Heading ${describe(element)} is empty`,
+      recommendation: "Give the heading text, or remove the heading element if it is only used for spacing."
+    }
+  ];
+};
+var tableFindings = (element) => {
+  if (tagOf(element) !== "table") return [];
+  const role = element.getAttribute("role");
+  if (role === "presentation" || role === "none") return [];
+  const table = element;
+  const rows = table.rows?.length ?? 0;
+  const columns = table.rows?.[0]?.cells.length ?? 0;
+  if (rows < 2 || columns < 2) return [];
+  if (element.querySelector(
+    "th, [scope], [headers], [role='columnheader'], [role='rowheader']"
+  )) {
+    return [];
+  }
+  return [
+    {
+      element,
+      guideline: "1.3.1",
+      criterion: "Info and Relationships",
+      severity: "Moderate",
+      message: "Data table has no header cells",
+      recommendation: 'Mark the header cells with <th scope="col"> or <th scope="row">. For a table used only for layout, add role="presentation".'
+    }
+  ];
+};
+var listFindings = (element) => {
+  if (tagOf(element) !== "li") return [];
+  const parent = getComposedParent(element);
+  const parentRole = parent?.getAttribute("role") ?? "";
+  const isInList = parent !== null && (["ul", "ol", "menu"].includes(tagOf(parent)) || [
+    "list",
+    "menu",
+    "menubar",
+    "tablist",
+    "listbox",
+    "tree",
+    "group"
+  ].includes(parentRole));
+  if (isInList || element.hasAttribute("role")) return [];
+  return [
+    {
+      element,
+      guideline: "1.3.1",
+      criterion: "Info and Relationships",
+      severity: "Moderate",
+      message: "List item is not inside a list",
+      recommendation: "Put the <li> directly inside a <ul> or <ol>."
+    }
+  ];
+};
+var roleFindings = (element) => {
+  const role = cleanText(element.getAttribute("role")).toLowerCase();
+  if (!role) return [];
+  const isKnown = role.split(" ").some(
+    (token) => KNOWN_ROLES.has(token) || token.startsWith("doc-")
+  );
+  if (isKnown) return [];
+  return [
+    {
+      element,
+      guideline: "4.1.2",
+      criterion: "Name, Role, Value",
+      severity: "Moderate",
+      message: `role="${role}" is not a WAI-ARIA role`,
+      recommendation: "Use a role defined by WAI-ARIA, or remove the attribute so the element keeps its native role."
+    }
+  ];
+};
+var frameFindings = (element) => {
+  if (tagOf(element) !== "iframe" || getAccessibleName(element) !== "")
+    return [];
+  return [
+    {
+      element,
+      guideline: "4.1.2",
+      criterion: "Name, Role, Value",
+      severity: "Moderate",
+      message: "Frame <iframe> has no accessible name",
+      recommendation: "Add a title attribute that says what the frame contains."
+    }
+  ];
+};
+var HEADING_SELECTOR = "h1, h2, h3, h4, h5, h6, [role='heading']";
+var LINK_CONTEXT_DEPTH = 5;
+var DOCUMENT_POSITION_PRECEDING2 = 2;
+var hasLinkContext = (element) => {
+  const block = element.closest(LINK_CONTEXT_SELECTOR);
+  if (block && cleanText(block.textContent) !== cleanText(element.textContent)) {
+    return true;
+  }
+  let ancestor = element.parentElement;
+  for (let depth = 0; ancestor && depth < LINK_CONTEXT_DEPTH && !["body", "main"].includes(tagOf(ancestor)); depth++) {
+    const heading = ancestor.querySelector(HEADING_SELECTOR);
+    if (heading && (element.compareDocumentPosition(heading) & DOCUMENT_POSITION_PRECEDING2) !== 0) {
+      return true;
+    }
+    ancestor = ancestor.parentElement;
+  }
+  return false;
+};
+var linkFindings = (element) => {
+  if (tagOf(element) !== "a" || !element.hasAttribute("href")) return [];
+  const name = getAccessibleName(element);
+  if (!GENERIC_LINK_TEXTS.has(
+    name.toLowerCase().replace(/[.…»›>]+$/, "").trim()
+  )) {
+    return [];
+  }
+  if (hasLinkContext(element)) return [];
+  return [
+    {
+      element,
+      guideline: "2.4.4",
+      criterion: "Link Purpose (In Context)",
+      severity: "Moderate",
+      message: `Link text "${name}" does not say where the link goes`,
+      recommendation: "Write link text that describes the destination, or add an aria-label that does, for example 'Read more about volunteering'."
+    }
+  ];
+};
+var labelFindings = (element) => {
+  if (!element.matches(LABELLED_FIELD_SELECTOR)) return [];
+  const source = computeAccessibleName(element).source;
+  if (source !== "placeholder" && source !== "title") return [];
+  return [
+    {
+      element,
+      guideline: "3.3.2",
+      criterion: "Labels or Instructions",
+      severity: "Moderate",
+      message: `Form field <${tagOf(element)}> is labelled only by its ${source}`,
+      recommendation: "Add a visible <label> for the field. A placeholder disappears when the user types and a title is shown only on mouse hover."
+    }
+  ];
+};
+var mediaFindings = (element) => {
+  const tag = tagOf(element);
+  const findings = [];
+  if (tag === "marquee" || tag === "blink") {
+    findings.push({
+      element,
+      guideline: "2.2.2",
+      criterion: "Pause, Stop, Hide",
+      severity: "Critical",
+      message: `<${tag}> content moves and cannot be paused`,
+      recommendation: "Replace the element with static content."
+    });
+  }
+  if (tag !== "video" && tag !== "audio") return findings;
+  const media = element;
+  const autoplays = element.hasAttribute("autoplay");
+  const hasControls = element.hasAttribute("controls");
+  const isMuted = element.hasAttribute("muted") || media.muted === true;
+  if (autoplays && !hasControls && !isMuted) {
+    findings.push({
+      element,
+      guideline: "1.4.2",
+      criterion: "Audio Control",
+      severity: "Critical",
+      message: `<${tag}> plays sound automatically and has no controls`,
+      recommendation: "Remove autoplay, or add the controls attribute so the user can pause or mute it."
+    });
+  }
+  if (tag === "video" && autoplays && !hasControls) {
+    findings.push({
+      element,
+      guideline: "2.2.2",
+      criterion: "Pause, Stop, Hide",
+      severity: "Moderate",
+      message: "<video> plays automatically and has no controls",
+      recommendation: "Add the controls attribute or a pause button, unless the video stops by itself within 5 seconds."
+    });
+  }
+  if (tag === "video" && !isMuted && !element.querySelector("track[kind='captions'], track[kind='subtitles']")) {
+    findings.push({
+      element,
+      guideline: "1.2.2",
+      criterion: "Captions (Prerecorded)",
+      severity: "Moderate",
+      message: "<video> has no captions track",
+      recommendation: 'Add <track kind="captions"> with the spoken content, unless the video has no sound or the captions are burned into the picture.'
+    });
+  }
+  return findings;
+};
+var carouselFindings = (element) => {
+  if (!element.matches(AUTOPLAY_CAROUSEL_SELECTOR)) return [];
+  const hasPauseControl2 = Array.from(
+    element.querySelectorAll("button, a[href], [role='button']")
+  ).some(
+    (control) => PAUSE_CONTROL.test(
+      `${getAccessibleName(control)} ${control.getAttribute("class") ?? ""}`
+    )
+  );
+  if (hasPauseControl2) return [];
+  return [
+    {
+      element,
+      guideline: "2.2.2",
+      criterion: "Pause, Stop, Hide",
+      severity: "Moderate",
+      message: "Carousel advances automatically and has no pause control",
+      recommendation: "Add a pause button to the carousel, or turn off automatic sliding."
+    }
+  ];
+};
+var ELEMENT_CHECKS = [
+  headingFindings,
+  tableFindings,
+  listFindings,
+  roleFindings,
+  frameFindings,
+  linkFindings,
+  labelFindings,
+  keyboardFindings,
+  mediaFindings,
+  carouselFindings,
+  embeddedVideoFindings,
+  labelTextFindings,
+  languageFindings
+];
+var runStructureChecks = (root = document, includeShadowDOM = true, checksPage = true) => {
+  const elements = includeShadowDOM ? querySelectorAllWithShadow("*", root) : Array.from(root.querySelectorAll("*"));
+  const findings = [];
+  const owner = checksPage && root instanceof Document ? root : null;
+  if (owner?.documentElement) {
+    findings.push(
+      ...checkPageTitle(owner),
+      ...checkPageLanguage(owner),
+      ...checkTimedRefresh(owner),
+      ...checkBypassBlocks(owner),
+      ...checkViewportZoom(owner)
+    );
+  }
+  findings.push(...checkDuplicateIds(elements));
+  for (const element of elements) {
+    if (!element.closest("body") && !(element.getRootNode() instanceof ShadowRoot)) {
+      continue;
+    }
+    if (!computeElementRendered(element) || !isExposed(element)) continue;
+    for (const check of ELEMENT_CHECKS) findings.push(...check(element));
+  }
+  return findings.map(toCheckResult);
+};
+
+// src/rules/criteria.ts
+var VERSION_ORDER = ["2.0", "2.1", "2.2"];
+var LEVEL_ORDER = ["A", "AA", "AAA"];
+var DEFAULT_CONFORMANCE_TARGET = {
+  version: "2.2",
+  level: "AAA"
+};
+var WCAG_CRITERIA = {
+  "1.1.1": {
+    id: "1.1.1",
+    name: "Non-text Content",
+    level: "A",
+    introducedIn: "2.0"
+  },
+  "1.2.2": {
+    id: "1.2.2",
+    name: "Captions (Prerecorded)",
+    level: "A",
+    introducedIn: "2.0"
+  },
+  "1.3.1": {
+    id: "1.3.1",
+    name: "Info and Relationships",
+    level: "A",
+    introducedIn: "2.0"
+  },
+  "1.4.2": {
+    id: "1.4.2",
+    name: "Audio Control",
+    level: "A",
+    introducedIn: "2.0"
+  },
+  "1.4.3": {
+    id: "1.4.3",
+    name: "Contrast (Minimum)",
+    level: "AA",
+    introducedIn: "2.0"
+  },
+  "1.4.4": {
+    id: "1.4.4",
+    name: "Resize Text",
+    level: "AA",
+    introducedIn: "2.0"
+  },
+  "2.1.1": {
+    id: "2.1.1",
+    name: "Keyboard",
+    level: "A",
+    introducedIn: "2.0"
+  },
+  "2.2.1": {
+    id: "2.2.1",
+    name: "Timing Adjustable",
+    level: "A",
+    introducedIn: "2.0"
+  },
+  "2.2.2": {
+    id: "2.2.2",
+    name: "Pause, Stop, Hide",
+    level: "A",
+    introducedIn: "2.0"
+  },
+  "2.4.1": {
+    id: "2.4.1",
+    name: "Bypass Blocks",
+    level: "A",
+    introducedIn: "2.0"
+  },
+  "2.4.2": {
+    id: "2.4.2",
+    name: "Page Titled",
+    level: "A",
+    introducedIn: "2.0"
+  },
+  "2.4.3": {
+    id: "2.4.3",
+    name: "Focus Order",
+    level: "A",
+    introducedIn: "2.0"
+  },
+  "2.4.4": {
+    id: "2.4.4",
+    name: "Link Purpose (In Context)",
+    level: "A",
+    introducedIn: "2.0"
+  },
+  "2.4.6": {
+    id: "2.4.6",
+    name: "Headings and Labels",
+    level: "AA",
+    introducedIn: "2.0"
+  },
+  "2.4.7": {
+    id: "2.4.7",
+    name: "Focus Visible",
+    level: "AA",
+    introducedIn: "2.0"
+  },
+  "2.4.13": {
+    id: "2.4.13",
+    name: "Focus Appearance",
+    level: "AAA",
+    introducedIn: "2.2"
+  },
+  "2.5.8": {
+    id: "2.5.8",
+    name: "Target Size (Minimum)",
+    level: "AA",
+    introducedIn: "2.2"
+  },
+  "3.1.1": {
+    id: "3.1.1",
+    name: "Language of Page",
+    level: "A",
+    introducedIn: "2.0"
+  },
+  "3.1.2": {
+    id: "3.1.2",
+    name: "Language of Parts",
+    level: "AA",
+    introducedIn: "2.0"
+  },
+  "3.3.2": {
+    id: "3.3.2",
+    name: "Labels or Instructions",
+    level: "A",
+    introducedIn: "2.0"
+  },
+  "4.1.1": {
+    id: "4.1.1",
+    name: "Parsing",
+    level: "A",
+    introducedIn: "2.0",
+    removedIn: "2.2"
+  },
+  "4.1.2": {
+    id: "4.1.2",
+    name: "Name, Role, Value",
+    level: "A",
+    introducedIn: "2.0"
+  }
+};
+var getWCAGCriterion = (guideline) => guideline !== void 0 && Object.prototype.hasOwnProperty.call(WCAG_CRITERIA, guideline) ? WCAG_CRITERIA[guideline] : void 0;
+var resolveConformanceTarget = (target) => {
+  const version = target?.version;
+  const level = target?.level;
+  return {
+    version: version !== void 0 && VERSION_ORDER.includes(version) ? version : DEFAULT_CONFORMANCE_TARGET.version,
+    level: level !== void 0 && LEVEL_ORDER.includes(level) ? level : DEFAULT_CONFORMANCE_TARGET.level
+  };
+};
+var isWithinConformanceTarget = (guideline, target) => {
+  const criterion = getWCAGCriterion(guideline);
+  if (!criterion) return true;
+  if (criterion.removedIn && VERSION_ORDER.indexOf(target.version) >= VERSION_ORDER.indexOf(criterion.removedIn)) {
+    return false;
+  }
+  return VERSION_ORDER.indexOf(criterion.introducedIn) <= VERSION_ORDER.indexOf(target.version) && LEVEL_ORDER.indexOf(criterion.level) <= LEVEL_ORDER.indexOf(target.level);
+};
+var describeConformanceTarget = (target) => `WCAG ${target.version} ${target.level}`;
+var describeBeyondTarget = (guideline, target) => {
+  const criterion = getWCAGCriterion(guideline);
+  if (!criterion) return "";
+  return criterion.removedIn && VERSION_ORDER.indexOf(target.version) >= VERSION_ORDER.indexOf(criterion.removedIn) ? `Not required for ${describeConformanceTarget(target)}: ${criterion.id} ${criterion.name} was removed in WCAG ${criterion.removedIn}.` : `Not required for ${describeConformanceTarget(target)}: ${criterion.id} ${criterion.name} is a level ${criterion.level} criterion introduced in WCAG ${criterion.introducedIn}.`;
+};
+
+// src/rules/motion.ts
+var MOVING_REGION_SELECTOR = '[aria-roledescription="carousel" i], [class*="carousel" i], [class*="slider" i], [class*="swiper" i], [class*="slick" i], [class*="marquee" i], [class*="ticker" i], [class*="slideshow" i]';
+var PAUSE_CONTROL2 = /pause|stop|play|עצור|השהה|הפסק|הפעל/i;
+var CLIPPING_OVERFLOW = /hidden|clip/;
+var SAMPLED_DESCENDANTS = 12;
+var MIN_MOTION_SPAN_MS = 5e3;
+var MIN_REGION_WIDTH_PX = 200;
+var MIN_REGION_HEIGHT_PX = 40;
+var OVERFLOW_FACTOR = 1.5;
+var MAX_REGIONS = 30;
+var DEFAULT_SAMPLE_INTERVAL_MS = 1e3;
+var DEFAULT_MAX_SAMPLES = 30;
+var INTERACTION_EVENTS = [
+  "pointerdown",
+  "pointermove",
+  "keydown",
+  "wheel",
+  "touchstart",
+  "scroll"
+];
+var readSignature = (region) => {
+  const origin = region.getBoundingClientRect();
+  return Array.from(region.querySelectorAll("*")).slice(0, SAMPLED_DESCENDANTS).map((element) => {
+    const rect = element.getBoundingClientRect();
+    return `${Math.round(rect.left - origin.left)},${Math.round(rect.top - origin.top)},${element.getAttribute("class") ?? ""}`;
+  }).join(";");
+};
+var hasPauseControl = (region) => Array.from(
+  (region.parentElement ?? region).querySelectorAll(
+    "button, a[href], [role='button']"
+  )
+).some(
+  (control) => PAUSE_CONTROL2.test(
+    `${getAccessibleName(control)} ${control.getAttribute("class") ?? ""}`
+  )
+);
+var clipsWiderContent = (element) => {
+  if (element.childElementCount === 0) return false;
+  const overflowsX = element.scrollWidth > element.clientWidth * OVERFLOW_FACTOR;
+  const overflowsY = element.scrollHeight > element.clientHeight * OVERFLOW_FACTOR;
+  if (!overflowsX && !overflowsY) return false;
+  const rect = element.getBoundingClientRect();
+  if (rect.width < MIN_REGION_WIDTH_PX || rect.height < MIN_REGION_HEIGHT_PX) {
+    return false;
+  }
+  const style = window.getComputedStyle(element);
+  return overflowsX && CLIPPING_OVERFLOW.test(style.overflowX) || overflowsY && CLIPPING_OVERFLOW.test(style.overflowY);
+};
+var isMoving = (state) => state.firstChangeAt !== null && state.lastChangeAt - state.firstChangeAt >= MIN_MOTION_SPAN_MS;
+var describeMotion = (region) => ({
+  element: region,
+  guideline: "2.2.2",
+  criterion: "Pause, Stop, Hide",
+  severity: "Moderate",
+  message: "Content keeps moving by itself for more than 5 seconds and has no pause control",
+  recommendation: "Add a pause button next to the moving content, or turn off automatic movement."
+});
+var createMotionTracker = (options = {}) => {
+  const now = options.now ?? (() => Date.now());
+  const sampleIntervalMs = options.sampleIntervalMs ?? DEFAULT_SAMPLE_INTERVAL_MS;
+  const maxSamples = options.maxSamples ?? DEFAULT_MAX_SAMPLES;
+  let states = /* @__PURE__ */ new Map();
+  let examined = /* @__PURE__ */ new WeakMap();
+  let timer = null;
+  let samplesLeft = 0;
+  let hasInteracted = false;
+  const onInteraction = () => {
+    hasInteracted = true;
+  };
+  const canListen = typeof window !== "undefined" && typeof window.addEventListener === "function";
+  if (canListen) {
+    for (const type of INTERACTION_EVENTS) {
+      window.addEventListener(type, onInteraction, {
+        capture: true,
+        passive: true
+      });
+    }
+  }
+  const stopTimer = () => {
+    if (timer !== null) clearInterval(timer);
+    timer = null;
+  };
+  const observe = (region) => {
+    const signature = readSignature(region);
+    const known = states.get(region);
+    const state = known ?? {
+      signature,
+      firstChangeAt: null,
+      lastChangeAt: 0,
+      isAnnounced: false
+    };
+    if (known && known.signature !== signature && !hasInteracted) {
+      const time = now();
+      state.firstChangeAt ??= time;
+      state.lastChangeAt = time;
+    }
+    state.signature = signature;
+    states.set(region, state);
+    return state;
+  };
+  const sample = () => {
+    let hasNews = false;
+    for (const region of Array.from(states.keys())) {
+      if (!region.isConnected) {
+        states.delete(region);
+        continue;
+      }
+      const state = observe(region);
+      if (isMoving(state) && !state.isAnnounced && !hasPauseControl(region)) {
+        state.isAnnounced = true;
+        hasNews = true;
+      }
+    }
+    hasInteracted = false;
+    samplesLeft -= 1;
+    if (samplesLeft <= 0 || states.size === 0) stopTimer();
+    if (hasNews) options.onMotion?.();
+  };
+  const isCandidate = (element) => {
+    const known = examined.get(element);
+    if (known !== void 0) return known;
+    const result = element.matches(MOVING_REGION_SELECTOR) || clipsWiderContent(element);
+    examined.set(element, result);
+    return result;
+  };
+  const findRegions = (root) => {
+    const regions = [];
+    for (const element of Array.from(root.querySelectorAll("*"))) {
+      if (regions.length >= MAX_REGIONS) break;
+      if (!isCandidate(element)) continue;
+      if (regions.some((region) => region.contains(element)))
+        continue;
+      if (computeElementRendered(element)) regions.push(element);
+    }
+    return regions;
+  };
+  const check = (root) => {
+    const findings = [];
+    let hasNewRegion = false;
+    for (const region of findRegions(root)) {
+      hasNewRegion ||= !states.has(region);
+      const state = observe(region);
+      if (!isMoving(state) || hasPauseControl(region)) continue;
+      state.isAnnounced = true;
+      findings.push(describeMotion(region));
+    }
+    hasInteracted = false;
+    if (hasNewRegion && sampleIntervalMs > 0 && maxSamples > 0) {
+      samplesLeft = maxSamples;
+      timer ??= setInterval(sample, sampleIntervalMs);
+    }
+    return findings.map(toCheckResult);
+  };
+  const dispose = () => {
+    stopTimer();
+    states = /* @__PURE__ */ new Map();
+    examined = /* @__PURE__ */ new WeakMap();
+    if (!canListen) return;
+    for (const type of INTERACTION_EVENTS) {
+      window.removeEventListener(type, onInteraction, { capture: true });
+    }
+  };
+  return { check, sample, dispose };
+};
 
 // src/core/aria-autofix.ts
 var isSingleToken = (value) => /^\S+$/.test(value);
@@ -2285,7 +4659,35 @@ var defaultOptions = {
   autoFixTargetSize: true,
   logResults: true,
   maxShadowDepth: 10,
-  mutationDebounceMs: AR_CONFIG.MUTATION_OBSERVER_DEBOUNCE_MILLISECONDS
+  mutationDebounceMs: AR_CONFIG.MUTATION_OBSERVER_DEBOUNCE_MILLISECONDS,
+  conformanceTarget: {},
+  reportBeyondTarget: true,
+  probeFocus: true,
+  waitForMotion: true,
+  checkPage: true,
+  trackListeners: true
+};
+var applyConformanceTarget = (issues, target, reportsBeyondTarget) => {
+  const kept = [];
+  for (const issue of issues) {
+    const version = getWCAGCriterion(
+      issue.wcagGuideline
+    )?.introducedIn;
+    if (version) issue.wcagVersion = version;
+    if (isWithinConformanceTarget(issue.wcagGuideline, target)) {
+      kept.push(issue);
+      continue;
+    }
+    if (!reportsBeyondTarget) continue;
+    issue.severity = "Info";
+    issue.isBeyondTarget = true;
+    issue.recommendation = [
+      describeBeyondTarget(issue.wcagGuideline, target),
+      issue.recommendation ?? ""
+    ].filter(Boolean).join(" ");
+    kept.push(issue);
+  }
+  return kept;
 };
 var MUTATION_OBSERVER_OPTIONS = {
   attributes: true,
@@ -2322,6 +4724,71 @@ var SEVERITY_COLORS = {
   Moderate: "#ef6c00",
   Minor: "#0277bd",
   Info: "#546e7a"
+};
+var MAX_RESCAN_BACKOFF_STEPS = 4;
+var RESCAN_MAX_WAIT_FACTOR = 2;
+var MOTION_SAMPLE_GAP_MS = 50;
+var MOTION_SETTLE_POLL_MS = 100;
+var MOTION_SETTLE_MAX_POLLS = 10;
+var MOTION_SAMPLE_LIMIT = 400;
+var BACKDROP_IMAGE_TIMEOUT_MS = 1500;
+var WCAG_PRINCIPLE_NAMES = {
+  "1": "Perceivable",
+  "2": "Operable",
+  "3": "Understandable",
+  "4": "Robust"
+};
+var HIDDEN_REFERENCE_NOTE = "The element is hidden from assistive technology right now, so this matters once it is shown.";
+var logElements = (issue) => {
+  const elements = [
+    ...issue.element ? [issue.element] : [],
+    ...issue.relatedElements ?? []
+  ];
+  elements.forEach((element, index) => {
+    console.log(
+      elements.length > 1 ? `%cElement ${index + 1} of ${elements.length}:` : "%cElement:",
+      "font-style:italic;",
+      element
+    );
+  });
+};
+var hasRunningTransitions = (root) => {
+  const owner = root instanceof Document ? root : root.ownerDocument;
+  if (!owner || typeof owner.getAnimations !== "function" || typeof CSSTransition === "undefined") {
+    return false;
+  }
+  return owner.getAnimations().some(
+    (animation) => animation instanceof CSSTransition && animation.playState === "running"
+  );
+};
+var MOTION_SELECTOR = 'a[href], button, input:not([type="hidden"]), select, textarea, [role="button"], [role="link"], [tabindex]';
+var readTargetPositions = (root) => {
+  const offsetX = window.scrollX || 0;
+  const offsetY = window.scrollY || 0;
+  return Array.from(root.querySelectorAll(MOTION_SELECTOR)).slice(0, MOTION_SAMPLE_LIMIT).map((element) => {
+    const rect = element.getBoundingClientRect();
+    return `${Math.round(rect.left + offsetX)},${Math.round(rect.top + offsetY)}`;
+  }).join(";");
+};
+var hasLayout = (root) => {
+  const owner = root instanceof Document ? root : root.ownerDocument;
+  if (!owner?.documentElement) return false;
+  const rect = owner.documentElement.getBoundingClientRect();
+  return rect.width > 0 && rect.height > 0;
+};
+var pause = (ms) => new Promise((resolve) => {
+  setTimeout(resolve, ms);
+});
+var waitForMotionToSettle = async (root) => {
+  if (!hasLayout(root)) return;
+  for (let poll = 0; poll < MOTION_SETTLE_MAX_POLLS; poll++) {
+    const before = readTargetPositions(root);
+    await pause(MOTION_SAMPLE_GAP_MS);
+    if (!hasRunningTransitions(root) && readTargetPositions(root) === before) {
+      return;
+    }
+    await pause(MOTION_SETTLE_POLL_MS);
+  }
 };
 var issuesLog = [];
 var createIssue = (severity, message, element, recommendation, wcagPrinciple, wcagGuideline, isAutofixed = false, wcagLevel = "A", fix) => {
@@ -2565,8 +5032,16 @@ var AccessibilityScanner = class {
   hasScanned = false;
   fixedHistory = [];
   lastScanMs = 0;
+  quietRescans = 0;
+  requestRescan = null;
+  motionTracker = createMotionTracker({
+    onMotion: () => {
+      this.requestRescan?.();
+    }
+  });
   constructor(options = {}) {
     this.options = { ...defaultOptions, ...options };
+    if (this.options.trackListeners) trackClickListeners();
   }
   getIssues() {
     return this.issues.map(cloneIssue);
@@ -2575,8 +5050,13 @@ var AccessibilityScanner = class {
     return this.runScan(root, false);
   }
   async runScan(root, isRescan) {
+    if (this.options.waitForMotion) await waitForMotionToSettle(root);
+    setFocusProbeEnabled(this.options.probeFocus);
     const startTime = performance.now();
-    const collected = [];
+    const gathered = [];
+    const target = resolveConformanceTarget(
+      this.options.conformanceTarget
+    );
     const report = {
       issues: [],
       newIssues: [],
@@ -2585,6 +5065,8 @@ var AccessibilityScanner = class {
       totalIssues: 0,
       autoFixedCount: 0,
       unresolvedCount: 0,
+      beyondTargetCount: 0,
+      conformanceTarget: target,
       bySeverity: {
         Critical: [],
         Moderate: [],
@@ -2615,18 +5097,21 @@ var AccessibilityScanner = class {
       root,
       this.options.includeShadowDOM
     );
-    this.collectARIAReferenceIssues(report.ariaValidation, collected);
-    this.collectUnknownARIAAttributes(root, report, collected);
-    report.wcag22Results = runWCAG22Checks(root, this.options.includeShadowDOM);
+    this.collectARIAReferenceIssues(report.ariaValidation, gathered);
+    this.collectUnknownARIAAttributes(root, report, gathered);
+    report.wcag22Results = await this.runTargetChecks(root);
+    const targetResults = report.wcag22Results.filter(
+      (result) => isWithinConformanceTarget(result.wcagGuideline, target)
+    );
     if (this.options.autoFix) {
-      autoFixWCAG22Results(report.wcag22Results, {
+      autoFixWCAG22Results(targetResults, {
         includeAAA: this.options.autoFixAAA,
         targetSize: this.options.autoFixTargetSize
       });
     }
     const wcag22Issues = convertToAccessibilityIssues(report.wcag22Results);
     for (const issue of wcag22Issues) {
-      collected.push(
+      gathered.push(
         createIssue(
           issue.severity,
           issue.message,
@@ -2640,14 +5125,36 @@ var AccessibilityScanner = class {
         )
       );
     }
-    if (this.options.logResults) {
-      const summary = getWCAG22Summary(report.wcag22Results);
-      const fixed = report.wcag22Results.filter(
+    report.keyboardResults = runKeyboardChecks(
+      root,
+      this.options.includeShadowDOM
+    );
+    report.contentResults = await this.runContentChecksWithImages(root);
+    report.structureResults = this.runStructure(root);
+    this.collectCheckIssues(
+      [
+        ...report.keyboardResults,
+        ...report.contentResults,
+        ...report.structureResults
+      ],
+      gathered
+    );
+    const collected = applyConformanceTarget(
+      gathered,
+      target,
+      this.options.reportBeyondTarget
+    );
+    const changes = compareIssues(this.hasScanned ? this.issues : [], collected);
+    const isRepeatedQuietRescan = isRescan && this.quietRescans > 0 && changes.newIssues.length === 0 && changes.resolvedIssues.length === 0;
+    const logsResults = this.options.logResults && !isRepeatedQuietRescan;
+    if (logsResults) {
+      const summary = getWCAG22Summary(targetResults);
+      const fixed = targetResults.filter(
         (r) => !r.passed && r.isAutofixed === true
       ).length;
       const open = summary.failed - fixed;
       console.log(
-        `%c[WCAG 2.2] ${summary.total} element checks: ${summary.passed} passed, ${fixed} fixed, ${open} still failing`,
+        `%c[${describeConformanceTarget(target)}] ${summary.total} element checks: ${summary.passed} passed, ${fixed} fixed, ${open} still failing`,
         open > 0 ? "color: #c62828" : "color: #2e7d32"
       );
       if (summary.targetSizeIssues > 0) {
@@ -2666,7 +5173,6 @@ var AccessibilityScanner = class {
         );
       }
     }
-    const changes = compareIssues(this.hasScanned ? this.issues : [], collected);
     this.issues = collected;
     this.hasScanned = true;
     issuesLog = collected.map(cloneIssue);
@@ -2684,8 +5190,11 @@ var AccessibilityScanner = class {
       (i) => i.isAutofixed === true
     );
     report.autoFixedCount = report.autoFixedIssues.length;
+    report.beyondTargetCount = report.issues.filter(
+      (i) => i.isBeyondTarget === true
+    ).length;
     report.unresolvedCount = report.issues.filter(
-      (i) => !i.isAutofixed
+      (i) => !i.isAutofixed && i.isBeyondTarget !== true
     ).length;
     for (const issue of report.issues) {
       report.bySeverity[issue.severity].push(issue);
@@ -2696,7 +5205,7 @@ var AccessibilityScanner = class {
     this.rememberFixes(report.autoFixedIssues);
     report.duration = performance.now() - startTime;
     this.lastScanMs = report.duration;
-    if (this.options.logResults) {
+    if (logsResults) {
       if (isRescan) {
         this.logChangeReport(report);
       } else {
@@ -2704,6 +5213,49 @@ var AccessibilityScanner = class {
       }
     }
     return report;
+  }
+  collectCheckIssues(results, gathered) {
+    for (const result of results) {
+      if (result.passed) continue;
+      const issue = createIssue(
+        result.severity,
+        result.message,
+        result.element,
+        result.recommendation,
+        WCAG_PRINCIPLE_NAMES[result.wcagGuideline.charAt(0)],
+        result.wcagGuideline,
+        false,
+        result.wcagLevel
+      );
+      if (result.relatedElements) {
+        issue.relatedElements = result.relatedElements;
+      }
+      gathered.push(issue);
+    }
+  }
+  runStructure(root) {
+    return [
+      ...runStructureChecks(
+        root,
+        this.options.includeShadowDOM,
+        this.options.checkPage
+      ),
+      ...this.motionTracker.check(root)
+    ];
+  }
+  async runContentChecksWithImages(root) {
+    const results = runContentChecks(
+      root,
+      this.options.includeShadowDOM
+    );
+    return await waitForBackdropImages(BACKDROP_IMAGE_TIMEOUT_MS) ? runContentChecks(root, this.options.includeShadowDOM) : results;
+  }
+  async runTargetChecks(root) {
+    const results = runWCAG22Checks(
+      root,
+      this.options.includeShadowDOM
+    );
+    return await waitForBackdropImages(BACKDROP_IMAGE_TIMEOUT_MS) ? runWCAG22Checks(root, this.options.includeShadowDOM) : results;
   }
   rememberFixes(fixed) {
     const kept = this.fixedHistory.filter(
@@ -2735,6 +5287,13 @@ var AccessibilityScanner = class {
       "font-weight:bold;color:red;",
       `font-weight:normal;color:${openTotal > 0 ? "red" : "green"};`
     );
+    if (report.beyondTargetCount > 0) {
+      console.log(
+        `%cBeyond ${describeConformanceTarget(report.conformanceTarget)}: %c${report.beyondTargetCount} (listed as Info, not counted as open, not auto-fixed)`,
+        "font-weight:bold;color:#546e7a;",
+        "font-weight:normal;color:#546e7a;"
+      );
+    }
     console.log(
       `%cScan Duration: %c${report.duration.toFixed(2)}ms`,
       "font-weight:bold;",
@@ -2776,8 +5335,7 @@ var AccessibilityScanner = class {
     );
     for (const issue of issues) {
       console.log(`%cFound: %c${issue.message}`, "font-weight:bold;", "");
-      if (issue.element)
-        console.log("%cElement:", "font-style:italic;", issue.element);
+      logElements(issue);
       if (issue.wcagGuideline)
         console.log(
           `%cWCAG: %c${issue.wcagGuideline} (${issue.wcagLevel})`,
@@ -2811,12 +5369,14 @@ var AccessibilityScanner = class {
     for (const result of validation.missingTargets) {
       const fix = this.options.autoFix ? autoFixARIAReference(result) : null;
       const isCollapsedPopupReference = result.expanded === false && (result.attribute === "aria-controls" || result.attribute === "aria-activedescendant") && result.missingIds.length > 0 && result.unreachableIds.length === 0;
+      const isHiddenReference = fix === null && isHiddenFromAssistiveTechnology(result.element);
       collected.push(
         createIssue(
-          isCollapsedPopupReference ? "Minor" : "Moderate",
+          isCollapsedPopupReference || isHiddenReference ? "Minor" : "Moderate",
           result.errorMessage || `Invalid ARIA reference: ${result.attribute}`,
           result.element,
           [
+            isHiddenReference ? HIDDEN_REFERENCE_NOTE : "",
             result.missingIds.length > 0 ? `Ensure the element with id="${result.missingIds.join(", ")}" exists in the DOM.` : "",
             ...result.missingIds.filter(
               (id) => Object.prototype.hasOwnProperty.call(result.suggestions, id)
@@ -2869,8 +5429,7 @@ var AccessibilityScanner = class {
         );
         for (const issue of issues) {
           console.log(`%cMessage: %c${issue.message}`, "font-weight:bold;", "");
-          if (issue.element)
-            console.log("%cElement:", "font-style:italic;", issue.element);
+          logElements(issue);
           if (issue.recommendation)
             console.log(
               `%cRecommendation: %c${issue.recommendation}`,
@@ -2919,20 +5478,33 @@ var AccessibilityScanner = class {
     this.clearMutationDebounce();
     this.clearShadowAttachListener();
     let isScanning = false;
+    let pendingSince = 0;
+    this.quietRescans = 0;
     const scheduleRescan = () => {
+      const now = performance.now();
+      if (this.mutationDebounceTimeout === null) pendingSince = now;
       this.clearMutationDebounce();
+      const backoffSteps = Math.min(
+        Math.max(this.quietRescans - 1, 0),
+        MAX_RESCAN_BACKOFF_STEPS
+      );
+      const settleMs = Math.max(this.options.mutationDebounceMs, this.lastScanMs * 3) * 2 ** backoffSteps;
+      const latestStart = pendingSince + settleMs * RESCAN_MAX_WAIT_FACTOR;
       this.mutationDebounceTimeout = setTimeout(
         async () => {
           this.mutationDebounceTimeout = null;
-          console.warn(
-            "%cDOM has changed. Re-running accessibility scan...",
-            "color:orange;font-weight:bold;"
-          );
+          if (this.quietRescans === 0) {
+            console.warn(
+              "%cDOM has changed. Re-running accessibility scan...",
+              "color:orange;font-weight:bold;"
+            );
+          }
           observer.disconnect();
           isScanning = true;
           let report;
           try {
             report = await this.runScan(root, true);
+            this.quietRescans = report.newIssues.length === 0 && report.resolvedIssues.length === 0 ? this.quietRescans + 1 : 0;
           } finally {
             isScanning = false;
             if (this.mutationObserver === observer) {
@@ -2943,10 +5515,11 @@ var AccessibilityScanner = class {
             callback(report);
           }
         },
-        Math.max(this.options.mutationDebounceMs, this.lastScanMs * 3)
+        Math.max(0, Math.min(now + settleMs, latestStart) - now)
       );
     };
     const observer = new MutationObserver(scheduleRescan);
+    this.requestRescan = scheduleRescan;
     this.mutationObserver = observer;
     this.attachMutationObserver(observer, root);
     if (this.options.includeShadowDOM) {
@@ -2965,6 +5538,8 @@ var AccessibilityScanner = class {
     }
   }
   disconnectMutationObserver() {
+    this.quietRescans = 0;
+    this.requestRescan = null;
     this.clearMutationDebounce();
     this.clearShadowAttachListener();
     if (this.mutationObserver) {
@@ -2991,7 +5566,7 @@ var getIssues2 = getIssues;
 var quickScan2 = quickScan;
 var exportIssues2 = exportIssues;
 var VERSION = "1.1.0";
-var init = () => {
+var init = (options = {}) => {
   console.log(
     "%c Made by Yaron Koresh ",
     "background:#4CAF50;color:white;font-size:1em;font-weight:bold;padding:5px 10px;border-radius:3px;"
@@ -3003,7 +5578,8 @@ var init = () => {
   const scanner = new AccessibilityScanner({
     includeShadowDOM: true,
     autoFix: true,
-    logResults: true
+    logResults: true,
+    ...options
   });
   scanner.scan().then((report) => {
     window.accessibilityScanGlobalResults = report;
@@ -3015,12 +5591,17 @@ var init = () => {
 };
 
 // src/auto.ts
+var readOptions = () => window.accessibilityResolverOptions ?? {};
+var start = () => {
+  init(readOptions());
+};
 if (typeof document !== "undefined") {
+  if (readOptions().trackListeners !== false) trackClickListeners();
   if (document.readyState === "complete" || document.readyState === "interactive") {
-    setTimeout(init, 0);
+    setTimeout(start, 0);
   } else {
-    document.addEventListener("DOMContentLoaded", init);
+    document.addEventListener("DOMContentLoaded", start);
   }
 }
 
-export { ARIA_ATTRIBUTES, ARIA_ID_REFERENCE_ATTRIBUTES, ARIA_MULTI_ID_REFERENCE_ATTRIBUTES, ARIA_POPUP_REFERENCE_ATTRIBUTES, AR_CONFIG, AccessibilityScanner, VERSION, applyStylesAndLog2 as applyStylesAndLog, autoFixFocusAppearance, autoFixTargetSize, autoFixWCAG22Results, blendColors, captureElementFix, checkFocusAppearance, checkFocusVisible, checkTargetSize, clearIssues2 as clearIssues, convertToAccessibilityIssues, describeARIATarget, diffElementSnapshots, escapeHtml, exportIssues2 as exportIssues, findShadowContext, findUnknownARIAAttributes, formatAutoFixChange, generateUniqueElementId, getARIAExpandedState, getContrastRatioBetweenColors, getDeviceOrientation, getDeviceType, getEffectiveBackgroundColorOfElement, getFormElementsWithShadow, getHeadingElementsWithShadow, getImageElementsWithShadow, getInteractiveElementsWithShadow, getIssues2 as getIssues, getLandmarkElementsWithShadow, getLuminanceFromRgb, getRootNode, getShadowHost, getShadowRoot, getWCAG22Summary, hasAccessibleNameForElement, hasAriaLabel, hasAriaLabelledby, hasExplicitLabel, hasFigcaption, hasImageAlt, hasImageWithAltInAnchor, hasOpenShadowRoot, hasParentLabel, hasTextOrValue, hasTitleAttr, hslToRgb, init, isInShadowDOM, isTextLargeForWCAG, isVisuallyHidden, logIssue2 as logIssue, originalElementStylesMap, parseCssColorString, querySelectorAllWithShadow, quickScan2 as quickScan, repairARIAReference, repairElementARIAReferences, restoreOriginalInlineStyle, rgbToHsl, runWCAG22Checks, setAttributeAndLog2 as setAttributeAndLog, snapshotElement, storeOriginalInlineStyle, suggestARIATarget, traverseShadowDOM, validateARIAReference, validateARIAReferences, validateAriaDescribedby, validateAriaLabelledby, validateElementARIAReferences };
+export { ARIA_ATTRIBUTES, ARIA_ID_REFERENCE_ATTRIBUTES, ARIA_MULTI_ID_REFERENCE_ATTRIBUTES, ARIA_POPUP_REFERENCE_ATTRIBUTES, AR_CONFIG, AccessibilityScanner, DEFAULT_CONFORMANCE_TARGET, VERSION, WCAG_CRITERIA, applyStylesAndLog2 as applyStylesAndLog, autoFixFocusAppearance, autoFixTargetSize, autoFixWCAG22Results, blendColors, captureElementFix, checkBypassBlocks, checkControlName, checkDuplicateIds, checkFocusAppearance, checkFocusStopRendered, checkFocusVisible, checkFocusableInAriaHidden, checkImageAlternative, checkPageLanguage, checkPageTitle, checkPlaceholderContrast, checkPositiveTabindex, checkTargetSize, checkTextContrast, checkTimedRefresh, clearIssues2 as clearIssues, computeAccessibleName, convertToAccessibilityIssues, describeARIATarget, describeConformanceTarget, diffElementSnapshots, escapeHtml, exportIssues2 as exportIssues, findShadowContext, findUnknownARIAAttributes, formatAutoFixChange, generateUniqueElementId, getARIAExpandedState, getAccessibleName, getBackdrop, getClickSignal, getContrastRatioBetweenColors, getDeviceOrientation, getDeviceType, getEffectiveBackgroundColorOfElement, getFormElementsWithShadow, getHeadingElementsWithShadow, getImageElementsWithShadow, getInteractiveElementsWithShadow, getIssues2 as getIssues, getLandmarkElementsWithShadow, getLuminanceFromRgb, getRootNode, getShadowHost, getShadowRoot, getWCAG22Summary, getWCAGCriterion, hasAccessibleNameForElement, hasAriaLabel, hasAriaLabelledby, hasExplicitLabel, hasFigcaption, hasImageAlt, hasImageWithAltInAnchor, hasOpenShadowRoot, hasParentLabel, hasTextOrValue, hasTitleAttr, hslToRgb, init, isInShadowDOM, isTextLargeForWCAG, isVisuallyHidden, isWithinConformanceTarget, logIssue2 as logIssue, originalElementStylesMap, parseCssColorString, querySelectorAllWithShadow, quickScan2 as quickScan, repairARIAReference, repairElementARIAReferences, resolveConformanceTarget, restoreOriginalInlineStyle, rgbToHsl, runContentChecks, runKeyboardChecks, runStructureChecks, runWCAG22Checks, setAttributeAndLog2 as setAttributeAndLog, snapshotElement, stopTrackingClickListeners, storeOriginalInlineStyle, suggestARIATarget, trackClickListeners, traverseShadowDOM, validateARIAReference, validateARIAReferences, validateAriaDescribedby, validateAriaLabelledby, validateElementARIAReferences };

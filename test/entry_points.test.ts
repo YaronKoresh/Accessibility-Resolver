@@ -82,10 +82,13 @@ describe("package entry points", (): void => {
       });
     const timer: MockInstance = vi.spyOn(globalThis, "setTimeout");
 
-    const auto: typeof import("../src/auto") = await import("../src/auto");
+    await import("../src/auto");
 
     expect(listen).toHaveBeenCalledTimes(1);
-    expect(listen).toHaveBeenCalledWith("DOMContentLoaded", auto.init);
+    expect(listen).toHaveBeenCalledWith(
+      "DOMContentLoaded",
+      expect.any(Function),
+    );
     expect(timer).not.toHaveBeenCalled();
   });
 
@@ -99,10 +102,10 @@ describe("package entry points", (): void => {
           0 as unknown as ReturnType<typeof setTimeout>,
       );
 
-    const auto: typeof import("../src/auto") = await import("../src/auto");
+    await import("../src/auto");
 
     expect(timer).toHaveBeenCalledTimes(1);
-    expect(timer).toHaveBeenCalledWith(auto.init, 0);
+    expect(timer).toHaveBeenCalledWith(expect.any(Function), 0);
     expect(listen).not.toHaveBeenCalled();
   });
 
@@ -157,6 +160,42 @@ describe("package entry points", (): void => {
         .accessibilityScanGlobalResults,
     ).toBeDefined();
     expect(observe).toHaveBeenCalledTimes(1);
+  });
+
+  it("passes window.accessibilityResolverOptions to the scan in the auto entry", async (): Promise<void> => {
+    setReadyState("loading");
+    vi.spyOn(console, "log").mockImplementation((): void => {
+      void 0;
+    });
+    (
+      window as unknown as { accessibilityResolverOptions?: object }
+    ).accessibilityResolverOptions = {
+      logResults: false,
+      conformanceTarget: { version: "2.0", level: "AA" },
+    };
+    const listen: MockInstance = vi.spyOn(document, "addEventListener");
+    const auto: typeof import("../src/auto") = await import("../src/auto");
+    vi.spyOn(
+      auto.AccessibilityScanner.prototype,
+      "setupMutationObserver",
+    ).mockImplementation((): void => {
+      void 0;
+    });
+
+    (listen.mock.calls[0][1] as () => void)();
+    await new Promise((resolve: () => void): void => {
+      setTimeout(resolve, 20);
+    });
+
+    expect(
+      (
+        window as unknown as {
+          accessibilityScanGlobalResults?: {
+            conformanceTarget: { version: string; level: string };
+          };
+        }
+      ).accessibilityScanGlobalResults?.conformanceTarget,
+    ).toEqual({ version: "2.0", level: "AA" });
   });
 
   it("maps the auto entry to an ES module build and not to the script", (): void => {

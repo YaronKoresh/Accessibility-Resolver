@@ -55,6 +55,7 @@ const scanAndCollectLog = async (
     void 0;
   });
   await new AccessibilityScanner({
+    checkPage: false,
     autoFix,
     autoFixAAA,
     logResults: true,
@@ -70,7 +71,7 @@ beforeEach(mockLayout);
 describe("scanner console report", (): void => {
   it("separates fixed checks from checks still failing", async (): Promise<void> => {
     const lines: string[][] = await scanAndCollectLog(true);
-    const summary: string[] | undefined = findLine(lines, "[WCAG 2.2]");
+    const summary: string[] | undefined = findLine(lines, "[WCAG 2.2 AAA]");
 
     expect(summary?.[0]).toContain(
       "6 element checks: 2 passed, 4 fixed, 0 still failing",
@@ -83,7 +84,7 @@ describe("scanner console report", (): void => {
 
   it("keeps level AAA focus appearance checks open by default", async (): Promise<void> => {
     const lines: string[][] = await scanAndCollectLog(true, false);
-    const summary: string[] | undefined = findLine(lines, "[WCAG 2.2]");
+    const summary: string[] | undefined = findLine(lines, "[WCAG 2.2 AAA]");
 
     expect(summary?.[0]).toContain(
       "6 element checks: 2 passed, 2 fixed, 2 still failing",
@@ -95,7 +96,7 @@ describe("scanner console report", (): void => {
 
   it("marks the summary as failing while checks stay open", async (): Promise<void> => {
     const lines: string[][] = await scanAndCollectLog(false);
-    const summary: string[] | undefined = findLine(lines, "[WCAG 2.2]");
+    const summary: string[] | undefined = findLine(lines, "[WCAG 2.2 AAA]");
 
     expect(summary?.[0]).toContain(
       "6 element checks: 2 passed, 0 fixed, 4 still failing",

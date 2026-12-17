@@ -226,6 +226,40 @@ const styleSheetsFor = (element: Element): CSSStyleSheet[] => {
   return sheets;
 };
 
+const MAX_VARIABLE_SUBSTITUTIONS = 20 as const;
+const VARIABLE_FUNCTION = "var(" as const;
+
+export const resolveCssVariables = (
+  value: string,
+  element: Element,
+): string => {
+  let resolved: string = value;
+  for (let pass: number = 0; pass < MAX_VARIABLE_SUBSTITUTIONS; pass++) {
+    const start: number = resolved.toLowerCase().lastIndexOf(VARIABLE_FUNCTION);
+    if (start === -1) return resolved;
+    const end: number = readBalanced(
+      resolved,
+      start + VARIABLE_FUNCTION.length - 1,
+    );
+    const argument: string = resolved.slice(
+      start + VARIABLE_FUNCTION.length,
+      end,
+    );
+    const comma: number = argument.indexOf(",");
+    const name: string = (
+      comma === -1 ? argument : argument.slice(0, comma)
+    ).trim();
+    const fallback: string =
+      comma === -1 ? "" : argument.slice(comma + 1).trim();
+    const declared: string = window
+      .getComputedStyle(element)
+      .getPropertyValue(name)
+      .trim();
+    resolved = `${resolved.slice(0, start)}${declared || fallback}${resolved.slice(end + 1)}`;
+  }
+  return resolved;
+};
+
 export const getFocusedStyle = (element: Element): FocusedStyle => {
   const computed: CSSStyleDeclaration = window.getComputedStyle(element);
   const style: FocusedStyle = {
@@ -245,7 +279,9 @@ export const getFocusedStyle = (element: Element): FocusedStyle => {
   ): void => {
     if (!value) return;
     if (important.has(property) && !isImportant) return;
-    style[property] = value;
+    const resolved: string = resolveCssVariables(value, element);
+    if (!resolved) return;
+    style[property] = resolved;
     style.fromFocusRule = true;
     if (isImportant) important.add(property);
   };
@@ -261,7 +297,7 @@ export const getFocusedStyle = (element: Element): FocusedStyle => {
         const isImportant: boolean =
           declaration.getPropertyPriority("outline") === "important";
         const parsed: Partial<Record<FocusProperty, string>> =
-          parseOutlineShorthand(shorthand);
+          parseOutlineShorthand(resolveCssVariables(shorthand, element));
         for (const [property, value] of Object.entries(parsed)) {
           apply(property as FocusProperty, value, isImportant);
         }
@@ -285,10 +321,16 @@ export const getFocusedStyle = (element: Element): FocusedStyle => {
       shorthand &&
       inlineStyle.getPropertyPriority("outline") === "important"
     ) {
-      Object.assign(style, parseOutlineShorthand(shorthand));
+      Object.assign(
+        style,
+        parseOutlineShorthand(resolveCssVariables(shorthand, element)),
+      );
     }
     for (const [property, cssName] of LONGHANDS) {
-      const value: string = inlineStyle.getPropertyValue(cssName);
+      const value: string = resolveCssVariables(
+        inlineStyle.getPropertyValue(cssName),
+        element,
+      );
       if (value && inlineStyle.getPropertyPriority(cssName) === "important") {
         style[property] = value;
       }
@@ -527,10 +569,80 @@ const followCombinator = (
   }
 };
 
+const RELATIONAL_PSEUDO = ":has(" as const;
+const FOCUS_PROBE_ATTRIBUTE = "data-ar-focus-probe" as const;
+const FOCUS_PROBE_SELECTOR = `[${FOCUS_PROBE_ATTRIBUTE}]` as const;
+
+interface TextRange {
+  start: number;
+  end: number;
+}
+
+const relationalArgumentRanges = (selector: string): TextRange[] => {
+  const ranges: TextRange[] = [];
+  const lower: string = selector.toLowerCase();
+  let from: number = lower.indexOf(RELATIONAL_PSEUDO);
+  while (from !== -1) {
+    const open: number = from + RELATIONAL_PSEUDO.length - 1;
+    const end: number = readBalanced(selector, open);
+    ranges.push({ start: open + 1, end });
+    from = lower.indexOf(RELATIONAL_PSEUDO, end);
+  }
+  return ranges;
+};
+
+export const hasFocusInsideRelationalPseudo = (selector: string): boolean =>
+  relationalArgumentRanges(selector).some((range: TextRange): boolean =>
+    RELATED_FOCUS_PSEUDO.test(selector.slice(range.start, range.end)),
+  );
+
+const toFocusProbeSelector = (selector: string): string => {
+  const ranges: TextRange[] = relationalArgumentRanges(selector);
+  return selector.replace(
+    RELATED_FOCUS_PSEUDOS,
+    (pseudo: string, offset: number): string => {
+      const insideRelational: boolean = ranges.some(
+        (range: TextRange): boolean =>
+          offset >= range.start && offset < range.end,
+      );
+      return pseudo === ":focus-within" && !insideRelational
+        ? `:is(${FOCUS_PROBE_SELECTOR}, :has(${FOCUS_PROBE_SELECTOR}))`
+        : FOCUS_PROBE_SELECTOR;
+    },
+  );
+};
+
+const probedFocusSelectorMatches = (
+  element: Element,
+  selector: string,
+): boolean => {
+  const root: Node = element.getRootNode?.() ?? document;
+  const scope: ParentNode =
+    typeof (root as ParentNode).querySelector === "function"
+      ? (root as ParentNode)
+      : document;
+  const probeSelector: string = toFocusProbeSelector(
+    stripTrailingPseudoElement(selector.trim()),
+  );
+  const hadProbe: boolean = element.hasAttribute(FOCUS_PROBE_ATTRIBUTE);
+  element.setAttribute(FOCUS_PROBE_ATTRIBUTE, "");
+  try {
+    const styled: Element | null = scope.querySelector(probeSelector);
+    return styled !== null && styled !== element;
+  } catch {
+    return false;
+  } finally {
+    if (!hadProbe) element.removeAttribute(FOCUS_PROBE_ATTRIBUTE);
+  }
+};
+
 const relatedFocusSelectorMatches = (
   element: Element,
   selector: string,
 ): boolean => {
+  if (hasFocusInsideRelationalPseudo(selector)) {
+    return probedFocusSelectorMatches(element, selector);
+  }
   const parts: SelectorParts = splitCompounds(
     stripTrailingPseudoElement(selector.trim()),
   );
@@ -710,6 +822,9 @@ export const getFocusIndicatorState = (
           !RELATED_FOCUS_PSEUDO.test(selector) &&
           selectorMatches(element, selector),
       );
+      const relatedSelectors: string[] = selectors.filter(
+        (selector: string): boolean => !focusSelectors.includes(selector),
+      );
       const applying: string[] = [...focusSelectors, ...baseSelectors];
       if (applying.length > 0) {
         matched.push({
@@ -718,14 +833,17 @@ export const getFocusIndicatorState = (
           order: matched.length,
         });
       }
-      if (focusSelectors.length > 0) {
-        if (declaresReplacement(rule.style, inlineRemovesBoxShadow)) {
-          hasReplacement = true;
-        }
-      } else if (
+      if (
+        focusSelectors.length > 0 &&
+        declaresReplacement(rule.style, inlineRemovesBoxShadow)
+      ) {
+        hasReplacement = true;
+      }
+      if (
+        !hasReplacement &&
         (declaresReplacement(rule.style) ||
           declaresVisibleOutline(rule.style)) &&
-        selectors.some((selector: string): boolean =>
+        relatedSelectors.some((selector: string): boolean =>
           relatedFocusSelectorMatches(element, selector),
         )
       ) {
