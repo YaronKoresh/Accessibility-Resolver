@@ -162,6 +162,18 @@ describe("clickable elements the keyboard cannot reach", (): void => {
     expect(run("<p>Text</p>")).toEqual([]);
   });
 
+  it("lets a page add a listener without naming the window", (): void => {
+    trackClickListeners();
+    const add: (type: string, listener: () => void) => void = (
+      window as unknown as { EventTarget: typeof EventTarget }
+    ).EventTarget.prototype.addEventListener;
+    expect((): void => {
+      add.call(undefined, "click", (): void => {
+        void 0;
+      });
+    }).not.toThrow();
+  });
+
   it("sees an onclick property, jQuery, React and a pointer cursor", (): void => {
     expect(
       signalOf("<div id='t'>Open</div>", (element: HTMLElement): void => {

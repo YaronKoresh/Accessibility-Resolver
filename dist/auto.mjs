@@ -3733,7 +3733,9 @@ var trackClickListeners = () => {
   const original = target.prototype.addEventListener;
   originalAddEventListener = original;
   target.prototype.addEventListener = function(type, listener, options) {
-    if (listener && CLICK_EVENTS.has(type)) clickListeners.add(this);
+    if (listener && CLICK_EVENTS.has(type)) {
+      clickListeners.add(this ?? window);
+    }
     original.call(this, type, listener, options);
   };
 };

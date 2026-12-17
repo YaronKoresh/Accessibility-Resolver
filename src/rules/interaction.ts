@@ -71,7 +71,9 @@ export const trackClickListeners = (): void => {
     listener: EventListenerOrEventListenerObject | null,
     options?: boolean | AddEventListenerOptions,
   ): void {
-    if (listener && CLICK_EVENTS.has(type)) clickListeners.add(this);
+    if (listener && CLICK_EVENTS.has(type)) {
+      clickListeners.add((this as EventTarget | undefined) ?? window);
+    }
     original.call(this, type, listener, options);
   };
 };
