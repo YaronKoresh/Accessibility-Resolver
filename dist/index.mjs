@@ -3840,7 +3840,7 @@ var startsPointerCursor = (element) => {
   const parent = getComposedParent(element);
   return !parent || window.getComputedStyle(parent).cursor !== "pointer";
 };
-var EMPTY_HANDLER = /^(?:function\s*[\w$]*\s*\(\s*\)|\(\s*\)\s*=>)\s*\{\s*\}$/;
+var EMPTY_HANDLER = /^(?:function(?:\s+[\w$]+)?\s*\(\s*\)|\(\s*\)\s*=>)\s*\{\s*\}$/;
 var hasOnclickHandler = (element) => {
   const handler = element.onclick;
   return typeof handler === "function" && !EMPTY_HANDLER.test(String(handler).trim());

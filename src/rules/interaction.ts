@@ -226,7 +226,7 @@ const startsPointerCursor = (element: Element): boolean => {
 };
 
 const EMPTY_HANDLER: RegExp =
-  /^(?:function\s*[\w$]*\s*\(\s*\)|\(\s*\)\s*=>)\s*\{\s*\}$/;
+  /^(?:function(?:\s+[\w$]+)?\s*\(\s*\)|\(\s*\)\s*=>)\s*\{\s*\}$/;
 
 const hasOnclickHandler = (element: Element): boolean => {
   const handler: unknown = (element as Partial<HTMLElement>).onclick;
