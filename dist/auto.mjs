@@ -3884,13 +3884,30 @@ var hasNoBoxToClick = (element) => {
   const page = element.ownerDocument.documentElement.getBoundingClientRect();
   return page.width > 0 && page.height > 0 && getPointerTarget(element).state === "empty";
 };
+var CONTENT_SELECTOR = "img, svg, canvas, video, audio, picture, object, embed, iframe, input, select, textarea, button, [aria-label], [aria-labelledby], [title], [role]";
+var paintsContent = (element) => {
+  if (window.getComputedStyle(element).backgroundImage.includes("url(")) {
+    return true;
+  }
+  return ["::before", "::after"].some((pseudo) => {
+    const content = window.getComputedStyle(element, pseudo).content;
+    return content !== "" && content !== "none" && content !== "normal" && content !== '""';
+  });
+};
+var isBareSurface = (element) => {
+  if (cleanText(element.textContent) !== "") return false;
+  if (element.matches(CONTENT_SELECTOR)) return false;
+  if (element.querySelector(CONTENT_SELECTOR)) return false;
+  if (paintsContent(element)) return false;
+  return !Array.from(element.querySelectorAll("*")).some(paintsContent);
+};
 var keyboardFindings = (element) => {
   if (element.matches(POINTER_EXEMPT_SELECTOR)) return [];
   if (element.getAttribute("aria-disabled") === "true") return [];
   if (isKeyboardOperable(element)) return [];
   const signal = getClickSignal(element);
   if (!signal) return [];
-  if (hasNoBoxToClick(element)) return [];
+  if (hasNoBoxToClick(element) || isBareSurface(element)) return [];
   const isCertain = signal !== "cursor";
   return [
     {

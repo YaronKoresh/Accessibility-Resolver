@@ -211,7 +211,7 @@ describe("clickable elements the keyboard cannot reach", (): void => {
 
   it("skips a clickable element that has no box to click", (): void => {
     document.body.innerHTML =
-      "<main><h1>Page</h1><span id='veil' onclick='void 0'></span><span id='icon' onclick='void 0'></span></main>";
+      "<main><h1>Page</h1><span id='veil' onclick='void 0'></span><span id='icon' style='background-image:url(x.png)' onclick='void 0'></span></main>";
     document.getElementById("veil")!.getBoundingClientRect = (): DOMRect =>
       ({
         left: 0,
@@ -229,6 +229,20 @@ describe("clickable elements the keyboard cannot reach", (): void => {
         )
         .map((result: KeyboardCheckResult): string => result.element.id),
     ).toEqual(["icon"]);
+  });
+
+  it("skips a clickable surface that shows no content", (): void => {
+    const reported = (html: string): number =>
+      run(html).filter((line: string): boolean => line.startsWith("2.1.1"))
+        .length;
+    expect(reported("<div onclick='void 0'><div></div><div></div></div>")).toBe(
+      0,
+    );
+    expect(reported("<div onclick='void 0'><span>Close</span></div>")).toBe(1);
+    expect(reported("<div onclick='void 0'><img src='x.png'></div>")).toBe(1);
+    expect(reported("<span onclick='void 0' aria-label='Close'></span>")).toBe(
+      1,
+    );
   });
 
   it("ignores an onclick property that does nothing", (): void => {
@@ -295,7 +309,11 @@ describe("clickable elements the keyboard cannot reach", (): void => {
   });
 
   it("reports a pointer cursor as a likely problem only", (): void => {
-    expect(run("<a style='cursor:pointer'><i></i></a>")).toEqual([
+    expect(
+      run(
+        "<a style='cursor:pointer'><i style='background-image:url(x.png)'></i></a>",
+      ),
+    ).toEqual([
       "2.1.1 A Moderate <a> looks clickable (it shows a pointer cursor) but cannot be reached with the keyboard",
     ]);
     expect(run("<label style='cursor:pointer'>Name <input></label>")).toEqual(
