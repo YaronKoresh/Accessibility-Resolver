@@ -2723,18 +2723,19 @@ var checkFocusAppearance = (element) => {
 };
 var measureFocusAppearance = (element, focusedStyle) => {
   const rect = element.getBoundingClientRect();
-  const outlineWidth = cssLengthToPx(
+  const minThickness = AR_CONFIG.WCAG_22_FOCUS_INDICATOR_MIN_THICKNESS_PX;
+  const outlineStyle = focusedStyle.outlineStyle;
+  const declaredWidth = cssLengthToPx(
     focusedStyle.outlineWidth,
     element
   );
+  const outlineWidth = outlineStyle === "auto" && declaredWidth > 0 ? Math.max(declaredWidth, minThickness) : declaredWidth;
   const outlineOffset = cssLengthToPx(
     focusedStyle.outlineOffset,
     element
   );
-  const outlineStyle = focusedStyle.outlineStyle;
   const outlineColor = focusedStyle.outlineColor;
   const perimeter = 2 * (rect.width + rect.height);
-  const minThickness = AR_CONFIG.WCAG_22_FOCUS_INDICATOR_MIN_THICKNESS_PX;
   const minArea = perimeter * minThickness;
   const focusIndicatorArea = outlineWidth > 0 ? perimeter * outlineWidth : 0;
   const backdrop = getOutlineBackdrop(element, outlineOffset);

@@ -371,19 +371,23 @@ const measureFocusAppearance = (
 ): FocusAppearanceCheckResult => {
   const rect: DOMRect = element.getBoundingClientRect();
 
-  const outlineWidth: number = cssLengthToPx(
+  const minThickness = AR_CONFIG.WCAG_22_FOCUS_INDICATOR_MIN_THICKNESS_PX;
+  const outlineStyle: string = focusedStyle.outlineStyle;
+  const declaredWidth: number = cssLengthToPx(
     focusedStyle.outlineWidth,
     element,
   );
+  const outlineWidth: number =
+    outlineStyle === "auto" && declaredWidth > 0
+      ? Math.max(declaredWidth, minThickness)
+      : declaredWidth;
   const outlineOffset: number = cssLengthToPx(
     focusedStyle.outlineOffset,
     element,
   );
-  const outlineStyle: string = focusedStyle.outlineStyle;
   const outlineColor: string = focusedStyle.outlineColor;
 
   const perimeter: number = 2 * (rect.width + rect.height);
-  const minThickness = AR_CONFIG.WCAG_22_FOCUS_INDICATOR_MIN_THICKNESS_PX;
   const minArea: number = perimeter * minThickness;
 
   const focusIndicatorArea: number =
