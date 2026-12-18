@@ -16,6 +16,8 @@ export interface FocusProbeResult {
   hasOutline: boolean;
 
   hasBox: boolean;
+
+  isKeyboardStyled: boolean;
 }
 
 const REPLACEMENT_PROPERTIES: ReadonlyArray<string> = [
@@ -96,6 +98,14 @@ const isFocused = (element: Element): boolean => {
   return (root as Partial<DocumentOrShadowRoot>).activeElement === element;
 };
 
+const matchesKeyboardFocus = (element: Element): boolean => {
+  try {
+    return element.matches(":focus-visible");
+  } catch {
+    return true;
+  }
+};
+
 export const probeFocus = (element: Element): FocusProbeResult | null => {
   if (!isProbeEnabled) return null;
   const known: FocusProbeResult | undefined = probeCache.get(element);
@@ -123,6 +133,7 @@ export const probeFocus = (element: Element): FocusProbeResult | null => {
     hasIndicator: gainedIndicator(before, after),
     hasOutline: after.hasOutline && after.outline !== before.outline,
     hasBox: getPointerTarget(element).state !== "empty",
+    isKeyboardStyled: matchesKeyboardFocus(element),
   };
   target.blur();
   probeCache.set(element, result);

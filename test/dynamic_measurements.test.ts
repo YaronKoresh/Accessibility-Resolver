@@ -290,3 +290,47 @@ describe("focus ring drawn by the browser", (): void => {
     ).toBe(false);
   });
 });
+
+describe("browser focus ring that cannot be probed", (): void => {
+  it("is not reported when probing is turned off", (): void => {
+    setFocusProbeEnabled(false);
+    const result: FocusAppearanceCheckResult = checkFocusAppearance(
+      page("", BUTTON),
+    );
+    expect(result.passed).toBe(true);
+    expect(result.message).toContain("Browser default focus ring");
+  });
+
+  it("is not reported while the user has the focus elsewhere", (): void => {
+    const target: HTMLElement = page(
+      "",
+      `<button id='other'>Other</button>${BUTTON}`,
+    );
+    document.getElementById("other")!.focus();
+    expect(checkFocusAppearance(target).passed).toBe(true);
+    expect(document.activeElement?.id).toBe("other");
+  });
+
+  it("is still reported when the page removes the outline", (): void => {
+    setFocusProbeEnabled(false);
+    expect(checkFocusAppearance(page(".b{outline:none}", BUTTON)).passed).toBe(
+      false,
+    );
+  });
+
+  it("is still measured when the page styles the focus itself", (): void => {
+    setFocusProbeEnabled(false);
+    const result: FocusAppearanceCheckResult = checkFocusAppearance(
+      page(".b:focus{outline:1px solid rgb(0, 0, 0)}", BUTTON),
+    );
+    expect(result.passed).toBe(false);
+    expect(result.measurements?.outlineWidth).toBe(1);
+  });
+
+  it("is still reported when focusing the element shows no ring", (): void => {
+    const result: FocusAppearanceCheckResult = checkFocusAppearance(
+      page("", BUTTON),
+    );
+    expect(result.passed).toBe(false);
+  });
+});

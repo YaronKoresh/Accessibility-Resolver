@@ -355,14 +355,39 @@ const describeImageBackdrop = (backdrop: Backdrop): string => {
 export const checkFocusAppearance = (
   element: Element,
 ): FocusAppearanceCheckResult => {
+  const focusedStyle: FocusedStyle = getFocusedStyle(element);
   const declared: FocusAppearanceCheckResult = measureFocusAppearance(
     element,
-    getFocusedStyle(element),
+    focusedStyle,
   );
   if (declared.passed) return declared;
   const probe: FocusProbeResult | null = probeFocus(element);
-  if (!probe || !probe.hasOutline) return declared;
-  return measureFocusAppearance(element, { ...probe, fromFocusRule: true });
+  if (probe?.hasOutline) {
+    return measureFocusAppearance(element, { ...probe, fromFocusRule: true });
+  }
+  const isProbeConclusive: boolean = probe !== null && probe.isKeyboardStyled;
+  if (isProbeConclusive || !keepsBrowserFocusRing(element, focusedStyle)) {
+    return declared;
+  }
+  return {
+    ...declared,
+    passed: true,
+    message:
+      "Browser default focus ring is kept; it could not be measured from the page",
+    recommendation: undefined,
+  };
+};
+
+const keepsBrowserFocusRing = (
+  element: Element,
+  focusedStyle: FocusedStyle,
+): boolean => {
+  if (focusedStyle.fromFocusRule) return false;
+  if (focusIndicatorStateOf(element).outlineSuppressed) return false;
+  const style: string = focusedStyle.outlineStyle;
+  if (style !== "none" && style !== "") return false;
+  const boxShadow: string = focusedStyle.boxShadow.trim();
+  return boxShadow === "" || /(?:^|\s)none$/i.test(boxShadow);
 };
 
 const measureFocusAppearance = (

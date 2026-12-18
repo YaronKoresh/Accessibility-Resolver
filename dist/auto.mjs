@@ -1862,6 +1862,13 @@ var isFocused = (element) => {
   const root = element.getRootNode();
   return root.activeElement === element;
 };
+var matchesKeyboardFocus = (element) => {
+  try {
+    return element.matches(":focus-visible");
+  } catch {
+    return true;
+  }
+};
 var probeFocus = (element) => {
   if (!isProbeEnabled) return null;
   const known = probeCache.get(element);
@@ -1887,7 +1894,8 @@ var probeFocus = (element) => {
     boxShadow: style.boxShadow,
     hasIndicator: gainedIndicator(before, after),
     hasOutline: after.hasOutline && after.outline !== before.outline,
-    hasBox: getPointerTarget(element).state !== "empty"
+    hasBox: getPointerTarget(element).state !== "empty",
+    isKeyboardStyled: matchesKeyboardFocus(element)
   };
   target.blur();
   probeCache.set(element, result);
@@ -2712,14 +2720,34 @@ var describeImageBackdrop = (backdrop) => {
   return backdrop.isImageMeasured ? " Measured against the darkest and lightest colors of the background image or gradient behind the indicator." : " The background image behind the indicator could not be read, so the contrast was measured against the background color under it. Check it by eye.";
 };
 var checkFocusAppearance = (element) => {
+  const focusedStyle = getFocusedStyle(element);
   const declared = measureFocusAppearance(
     element,
-    getFocusedStyle(element)
+    focusedStyle
   );
   if (declared.passed) return declared;
   const probe = probeFocus(element);
-  if (!probe || !probe.hasOutline) return declared;
-  return measureFocusAppearance(element, { ...probe});
+  if (probe?.hasOutline) {
+    return measureFocusAppearance(element, { ...probe});
+  }
+  const isProbeConclusive = probe !== null && probe.isKeyboardStyled;
+  if (isProbeConclusive || !keepsBrowserFocusRing(element, focusedStyle)) {
+    return declared;
+  }
+  return {
+    ...declared,
+    passed: true,
+    message: "Browser default focus ring is kept; it could not be measured from the page",
+    recommendation: void 0
+  };
+};
+var keepsBrowserFocusRing = (element, focusedStyle) => {
+  if (focusedStyle.fromFocusRule) return false;
+  if (focusIndicatorStateOf(element).outlineSuppressed) return false;
+  const style = focusedStyle.outlineStyle;
+  if (style !== "none" && style !== "") return false;
+  const boxShadow = focusedStyle.boxShadow.trim();
+  return boxShadow === "" || /(?:^|\s)none$/i.test(boxShadow);
 };
 var measureFocusAppearance = (element, focusedStyle) => {
   const rect = element.getBoundingClientRect();
