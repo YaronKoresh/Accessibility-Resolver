@@ -213,6 +213,7 @@ const SEVERITY_COLORS: Record<IssueSeverity, string> = {
 };
 
 const MAX_RESCAN_BACKOFF_STEPS = 4 as const;
+const USER_INPUT_EVENTS: ReadonlyArray<string> = ["pointerdown", "keydown"];
 const RESCAN_MAX_WAIT_FACTOR = 2 as const;
 const MOTION_SAMPLE_GAP_MS = 50 as const;
 const MOTION_SETTLE_POLL_MS = 100 as const;
@@ -686,6 +687,7 @@ export class AccessibilityScanner {
   private lastScanMs: number = 0;
   private quietRescans: number = 0;
   private requestRescan: (() => void) | null = null;
+  private userInputListener: (() => void) | null = null;
   private motionTracker: MotionTracker = createMotionTracker({
     onMotion: (): void => {
       this.requestRescan?.();
@@ -1239,6 +1241,25 @@ export class AccessibilityScanner {
     }
   }
 
+  private clearUserInputListener(): void {
+    if (!this.userInputListener) return;
+    for (const type of USER_INPUT_EVENTS) {
+      window.removeEventListener(type, this.userInputListener, {
+        capture: true,
+      });
+    }
+    this.userInputListener = null;
+  }
+
+  private watchUserInput(listener: () => void): void {
+    this.clearUserInputListener();
+    if (typeof window.addEventListener !== "function") return;
+    this.userInputListener = listener;
+    for (const type of USER_INPUT_EVENTS) {
+      window.addEventListener(type, listener, { capture: true, passive: true });
+    }
+  }
+
   private clearShadowAttachListener(): void {
     if (this.shadowAttachListener) {
       removeShadowAttachListener(this.shadowAttachListener);
@@ -1310,6 +1331,11 @@ export class AccessibilityScanner {
 
     const observer: MutationObserver = new MutationObserver(scheduleRescan);
     this.requestRescan = scheduleRescan;
+    this.watchUserInput((): void => {
+      if (this.quietRescans === 0) return;
+      this.quietRescans = 0;
+      if (this.mutationDebounceTimeout !== null) scheduleRescan();
+    });
 
     this.mutationObserver = observer;
     this.attachMutationObserver(observer, root);
@@ -1336,6 +1362,7 @@ export class AccessibilityScanner {
   disconnectMutationObserver(): void {
     this.quietRescans = 0;
     this.requestRescan = null;
+    this.clearUserInputListener();
     this.clearMutationDebounce();
     this.clearShadowAttachListener();
     if (this.mutationObserver) {

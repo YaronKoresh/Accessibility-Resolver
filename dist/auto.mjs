@@ -4880,6 +4880,7 @@ var SEVERITY_COLORS = {
   Info: "#546e7a"
 };
 var MAX_RESCAN_BACKOFF_STEPS = 4;
+var USER_INPUT_EVENTS = ["pointerdown", "keydown"];
 var RESCAN_MAX_WAIT_FACTOR = 2;
 var MOTION_SAMPLE_GAP_MS = 50;
 var MOTION_SETTLE_POLL_MS = 100;
@@ -5188,6 +5189,7 @@ var AccessibilityScanner = class {
   lastScanMs = 0;
   quietRescans = 0;
   requestRescan = null;
+  userInputListener = null;
   motionTracker = createMotionTracker({
     onMotion: () => {
       this.requestRescan?.();
@@ -5620,6 +5622,23 @@ var AccessibilityScanner = class {
       observer.observe(shadowRoot, MUTATION_OBSERVER_OPTIONS);
     }
   }
+  clearUserInputListener() {
+    if (!this.userInputListener) return;
+    for (const type of USER_INPUT_EVENTS) {
+      window.removeEventListener(type, this.userInputListener, {
+        capture: true
+      });
+    }
+    this.userInputListener = null;
+  }
+  watchUserInput(listener) {
+    this.clearUserInputListener();
+    if (typeof window.addEventListener !== "function") return;
+    this.userInputListener = listener;
+    for (const type of USER_INPUT_EVENTS) {
+      window.addEventListener(type, listener, { capture: true, passive: true });
+    }
+  }
   clearShadowAttachListener() {
     if (this.shadowAttachListener) {
       removeShadowAttachListener(this.shadowAttachListener);
@@ -5675,6 +5694,11 @@ var AccessibilityScanner = class {
     };
     const observer = new MutationObserver(scheduleRescan);
     this.requestRescan = scheduleRescan;
+    this.watchUserInput(() => {
+      if (this.quietRescans === 0) return;
+      this.quietRescans = 0;
+      if (this.mutationDebounceTimeout !== null) scheduleRescan();
+    });
     this.mutationObserver = observer;
     this.attachMutationObserver(observer, root);
     if (this.options.includeShadowDOM) {
@@ -5695,6 +5719,7 @@ var AccessibilityScanner = class {
   disconnectMutationObserver() {
     this.quietRescans = 0;
     this.requestRescan = null;
+    this.clearUserInputListener();
     this.clearMutationDebounce();
     this.clearShadowAttachListener();
     if (this.mutationObserver) {
