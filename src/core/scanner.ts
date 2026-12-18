@@ -53,6 +53,7 @@ import {
 } from "./aria-validator";
 import {
   getShadowRoot,
+  setShadowDepthLimit,
   type ShadowDOMTraversalResult,
   traverseShadowDOM,
 } from "./shadow-dom";
@@ -710,6 +711,7 @@ export class AccessibilityScanner {
   ): Promise<ScanReport> {
     if (this.options.waitForMotion) await waitForMotionToSettle(root);
     setFocusProbeEnabled(this.options.probeFocus);
+    setShadowDepthLimit(this.options.maxShadowDepth);
     const startTime: number = performance.now();
     const gathered: AccessibilityIssue[] = [];
     const target: ConformanceTarget = resolveConformanceTarget(

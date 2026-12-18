@@ -86,3 +86,54 @@ describe("selector search through shadow roots", (): void => {
     expect(seen.sort()).toEqual(["b2", "outer"]);
   });
 });
+
+describe("maxShadowDepth limits what a scan checks", (): void => {
+  const buildNested = (): void => {
+    document.body.innerHTML = "<div id='outer'></div>";
+    const outer: ShadowRoot = document
+      .getElementById("outer")!
+      .attachShadow({ mode: "open" });
+    outer.innerHTML = "<button id='first'></button><div id='inner'></div>";
+    const inner: ShadowRoot = outer
+      .getElementById("inner")!
+      .attachShadow({ mode: "open" });
+    inner.innerHTML = "<button id='second'></button>";
+  };
+
+  const unnamedIds = async (maxShadowDepth?: number): Promise<string[]> => {
+    const { AccessibilityScanner } = await import("../src/core/scanner");
+    const report: {
+      issues: Array<{ message: string; element?: Element | null }>;
+    } = await new AccessibilityScanner({
+      autoFix: false,
+      logResults: false,
+      waitForMotion: false,
+      ...(maxShadowDepth === undefined ? {} : { maxShadowDepth }),
+    }).scan();
+    return report.issues
+      .filter((issue: { message: string }): boolean =>
+        issue.message.includes("has no accessible name"),
+      )
+      .map(
+        (issue: { element?: Element | null }): string =>
+          issue.element?.id ?? "",
+      )
+      .sort();
+  };
+
+  it("skips shadow roots nested deeper than the limit", async (): Promise<void> => {
+    buildNested();
+    expect(await unnamedIds(1)).toEqual(["first"]);
+  });
+
+  it("skips every shadow root with a limit of zero", async (): Promise<void> => {
+    buildNested();
+    expect(await unnamedIds(0)).toEqual([]);
+  });
+
+  it("returns to the default depth for the next scanner", async (): Promise<void> => {
+    buildNested();
+    await unnamedIds(1);
+    expect(await unnamedIds()).toEqual(["first", "second"]);
+  });
+});

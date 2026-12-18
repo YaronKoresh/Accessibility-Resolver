@@ -591,9 +591,15 @@ var traverseShadowDOM = (root = document, options = {}) => {
   traverse(root, null, 0);
   return result;
 };
+var DEFAULT_SHADOW_DEPTH = 10;
+var shadowDepthLimit = DEFAULT_SHADOW_DEPTH;
+var setShadowDepthLimit = (maxDepth = DEFAULT_SHADOW_DEPTH) => {
+  shadowDepthLimit = maxDepth;
+};
 var querySelectorAllWithShadow = (selector, root = document) => {
   const result = traverseShadowDOM(root, {
-    selector
+    selector,
+    maxDepth: shadowDepthLimit
   });
   return result.elements;
 };
@@ -5171,6 +5177,7 @@ var AccessibilityScanner = class {
   async runScan(root, isRescan) {
     if (this.options.waitForMotion) await waitForMotionToSettle(root);
     setFocusProbeEnabled(this.options.probeFocus);
+    setShadowDepthLimit(this.options.maxShadowDepth);
     const startTime = performance.now();
     const gathered = [];
     const target = resolveConformanceTarget(
