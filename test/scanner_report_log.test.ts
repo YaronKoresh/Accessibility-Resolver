@@ -74,7 +74,7 @@ describe("scanner console report", (): void => {
     const summary: string[] | undefined = findLine(lines, "[WCAG 2.2 AAA]");
 
     expect(summary?.[0]).toContain(
-      "6 element checks: 2 passed, 4 fixed, 0 still failing",
+      "6 focus and target size checks: 2 passed, 4 fixed, 0 still failing",
     );
     expect(summary?.[1]).toBe("color: #2e7d32");
     expect(findLine(lines, "Issues Found: %c4")).toBeDefined();
@@ -87,7 +87,7 @@ describe("scanner console report", (): void => {
     const summary: string[] | undefined = findLine(lines, "[WCAG 2.2 AAA]");
 
     expect(summary?.[0]).toContain(
-      "6 element checks: 2 passed, 2 fixed, 2 still failing",
+      "6 focus and target size checks: 2 passed, 2 fixed, 2 still failing",
     );
     expect(summary?.[1]).toBe("color: #c62828");
     expect(findLine(lines, "Still Open: %c2")).toBeDefined();
@@ -99,7 +99,7 @@ describe("scanner console report", (): void => {
     const summary: string[] | undefined = findLine(lines, "[WCAG 2.2 AAA]");
 
     expect(summary?.[0]).toContain(
-      "6 element checks: 2 passed, 0 fixed, 4 still failing",
+      "6 focus and target size checks: 2 passed, 0 fixed, 4 still failing",
     );
     expect(summary?.[1]).toBe("color: #c62828");
     expect(findLine(lines, "Still Open: %c4")).toBeDefined();

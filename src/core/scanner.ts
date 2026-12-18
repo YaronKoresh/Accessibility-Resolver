@@ -827,15 +827,16 @@ export class AccessibilityScanner {
       newIssues: AccessibilityIssue[];
       resolvedIssues: AccessibilityIssue[];
     } = compareIssues(this.hasScanned ? this.issues : [], collected);
-    const isRepeatedQuietRescan: boolean =
+    const isUnchangedRescan: boolean =
       isRescan &&
-      this.quietRescans > 0 &&
       changes.newIssues.length === 0 &&
       changes.resolvedIssues.length === 0;
+    const isRepeatedQuietRescan: boolean =
+      isUnchangedRescan && this.quietRescans > 0;
     const logsResults: boolean =
       this.options.logResults && !isRepeatedQuietRescan;
 
-    if (logsResults) {
+    if (logsResults && !isUnchangedRescan) {
       const summary: {
         total: number;
         passed: number;
@@ -849,7 +850,7 @@ export class AccessibilityScanner {
       ).length;
       const open: number = summary.failed - fixed;
       console.log(
-        `%c[${describeConformanceTarget(target)}] ${summary.total} element checks: ${summary.passed} passed, ${fixed} fixed, ${open} still failing`,
+        `%c[${describeConformanceTarget(target)}] ${summary.total} focus and target size checks: ${summary.passed} passed, ${fixed} fixed, ${open} still failing`,
         open > 0 ? "color: #c62828" : "color: #2e7d32",
       );
 

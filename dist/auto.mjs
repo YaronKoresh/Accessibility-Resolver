@@ -5302,16 +5302,17 @@ var AccessibilityScanner = class {
       this.options.reportBeyondTarget
     );
     const changes = compareIssues(this.hasScanned ? this.issues : [], collected);
-    const isRepeatedQuietRescan = isRescan && this.quietRescans > 0 && changes.newIssues.length === 0 && changes.resolvedIssues.length === 0;
+    const isUnchangedRescan = isRescan && changes.newIssues.length === 0 && changes.resolvedIssues.length === 0;
+    const isRepeatedQuietRescan = isUnchangedRescan && this.quietRescans > 0;
     const logsResults = this.options.logResults && !isRepeatedQuietRescan;
-    if (logsResults) {
+    if (logsResults && !isUnchangedRescan) {
       const summary = getWCAG22Summary(targetResults);
       const fixed = targetResults.filter(
         (r) => !r.passed && r.isAutofixed === true
       ).length;
       const open = summary.failed - fixed;
       console.log(
-        `%c[${describeConformanceTarget(target)}] ${summary.total} element checks: ${summary.passed} passed, ${fixed} fixed, ${open} still failing`,
+        `%c[${describeConformanceTarget(target)}] ${summary.total} focus and target size checks: ${summary.passed} passed, ${fixed} fixed, ${open} still failing`,
         open > 0 ? "color: #c62828" : "color: #2e7d32"
       );
       if (summary.targetSizeIssues > 0) {

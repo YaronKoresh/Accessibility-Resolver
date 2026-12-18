@@ -140,6 +140,7 @@ describe("scanner rescan console report", (): void => {
     );
     expect(first.totalIssues).toBeGreaterThan(0);
     expect(linesWith(lines, "Accessibility Scan Report").length).toBe(0);
+    expect(linesWith(lines, "still failing").length).toBe(0);
   });
 
   it("counts resolved issues after a DOM change", async (): Promise<void> => {
