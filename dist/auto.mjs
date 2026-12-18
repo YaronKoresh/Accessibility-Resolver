@@ -1539,6 +1539,15 @@ var getComposedParent = (element) => {
   const rootNode = element.getRootNode();
   return typeof ShadowRoot !== "undefined" && rootNode instanceof ShadowRoot ? rootNode.host : null;
 };
+var skipsContent = (parent, child) => {
+  if (parent.tagName.toLowerCase() === "details" && !parent.hasAttribute("open")) {
+    const summary = Array.from(parent.children).find(
+      (candidate) => candidate.tagName.toLowerCase() === "summary"
+    );
+    return summary !== child;
+  }
+  return window.getComputedStyle(parent).getPropertyValue("content-visibility") === "hidden";
+};
 var computeElementRendered = (element) => {
   const ownStyle = window.getComputedStyle(element);
   if (ownStyle.visibility === "hidden" || ownStyle.visibility === "collapse") {
@@ -1550,7 +1559,9 @@ var computeElementRendered = (element) => {
       return false;
     }
     if (node.parentElement?.shadowRoot && !node.assignedSlot) return false;
-    node = getComposedParent(node);
+    const parent = getComposedParent(node);
+    if (parent && skipsContent(parent, node)) return false;
+    node = parent;
   }
   return true;
 };
