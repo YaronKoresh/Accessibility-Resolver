@@ -105,4 +105,22 @@ describe("scanner console report", (): void => {
     expect(findLine(lines, "Still Open: %c4")).toBeDefined();
     expect(findLine(lines, "in the checks that ran")).toBeUndefined();
   });
+
+  it("lists a repeated problem once with its places", async (): Promise<void> => {
+    const lines: string[][] = await scanAndCollectLog(false);
+    const titles: string[][] = lines.filter((line: string[]): boolean =>
+      line[0].includes(" places"),
+    );
+    const repeated: string[] | undefined = titles[0];
+
+    expect(repeated).toBeDefined();
+    expect(repeated?.[0]).toMatch(
+      /^%c\d+\.\d+\.\d+ \(A{1,3}\) · %c.+%c · 2 places$/,
+    );
+    expect(
+      lines.filter((line: string[]): boolean => line[0] === repeated?.[0])
+        .length,
+    ).toBe(1);
+    expect(findLine(lines, "%cMessage: ")).toBeUndefined();
+  });
 });

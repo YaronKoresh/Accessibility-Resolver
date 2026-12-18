@@ -4894,6 +4894,26 @@ var WCAG_PRINCIPLE_NAMES = {
   "4": "Robust"
 };
 var HIDDEN_REFERENCE_NOTE = "The element is hidden from assistive technology right now, so this matters once it is shown.";
+var groupSameIssues = (issues) => {
+  const buckets = /* @__PURE__ */ new Map();
+  for (const issue of issues) {
+    const key = [
+      issue.wcagGuideline ?? "",
+      issue.message,
+      issue.recommendation ?? ""
+    ].join("\n");
+    const bucket = buckets.get(key);
+    if (bucket) bucket.push(issue);
+    else buckets.set(key, [issue]);
+  }
+  return [...buckets.values()].sort(
+    (a, b) => (a[0].wcagGuideline ?? "").localeCompare(
+      b[0].wcagGuideline ?? "",
+      void 0,
+      { numeric: true }
+    )
+  );
+};
 var logElements = (issue) => {
   const elements = [
     ...issue.element ? [issue.element] : [],
@@ -5585,22 +5605,24 @@ var AccessibilityScanner = class {
           `%c ${severity}: ${issues.length} `,
           `color:white;background-color:${SEVERITY_COLORS[severity]};padding:3px 7px;border-radius:3px;font-weight:bold;`
         );
-        for (const issue of issues) {
-          console.log(`%cMessage: %c${issue.message}`, "font-weight:bold;", "");
-          logElements(issue);
-          if (issue.recommendation)
+        for (const bucket of groupSameIssues(issues)) {
+          const first = bucket[0];
+          const criterion = first.wcagGuideline ? `${first.wcagGuideline} (${first.wcagLevel}) \xB7 ` : "";
+          const count = bucket.length > 1 ? ` \xB7 ${bucket.length} places` : "";
+          console.groupCollapsed(
+            `%c${criterion}%c${first.message}%c${count}`,
+            "font-weight:bold;color:#311b92;",
+            "font-weight:normal;",
+            "font-weight:bold;"
+          );
+          if (first.recommendation)
             console.log(
-              `%cRecommendation: %c${issue.recommendation}`,
+              `%cRecommendation: %c${first.recommendation}`,
               "font-style:italic;color:#01579b;",
               ""
             );
-          if (issue.wcagGuideline)
-            console.log(
-              `%cWCAG: %c${issue.wcagGuideline} (${issue.wcagLevel})`,
-              "font-style:italic;color:#311b92;",
-              ""
-            );
-          console.log("---");
+          for (const issue of bucket) logElements(issue);
+          console.groupEnd();
         }
         console.groupEnd();
       }

@@ -247,6 +247,33 @@ export const describeElement = (element: Element): string => {
     : description;
 };
 
+const groupSameIssues = (
+  issues: AccessibilityIssue[],
+): AccessibilityIssue[][] => {
+  const buckets: Map<string, AccessibilityIssue[]> = new Map<
+    string,
+    AccessibilityIssue[]
+  >();
+  for (const issue of issues) {
+    const key: string = [
+      issue.wcagGuideline ?? "",
+      issue.message,
+      issue.recommendation ?? "",
+    ].join("\n");
+    const bucket: AccessibilityIssue[] | undefined = buckets.get(key);
+    if (bucket) bucket.push(issue);
+    else buckets.set(key, [issue]);
+  }
+  return [...buckets.values()].sort(
+    (a: AccessibilityIssue[], b: AccessibilityIssue[]): number =>
+      (a[0].wcagGuideline ?? "").localeCompare(
+        b[0].wcagGuideline ?? "",
+        undefined,
+        { numeric: true },
+      ),
+  );
+};
+
 const logElements = (issue: AccessibilityIssue): void => {
   const elements: Element[] = [
     ...(issue.element ? [issue.element] : []),
@@ -1194,22 +1221,27 @@ export class AccessibilityScanner {
           `color:white;background-color:${SEVERITY_COLORS[severity]};padding:3px 7px;border-radius:3px;font-weight:bold;`,
         );
 
-        for (const issue of issues) {
-          console.log(`%cMessage: %c${issue.message}`, "font-weight:bold;", "");
-          logElements(issue);
-          if (issue.recommendation)
+        for (const bucket of groupSameIssues(issues)) {
+          const first: AccessibilityIssue = bucket[0];
+          const criterion: string = first.wcagGuideline
+            ? `${first.wcagGuideline} (${first.wcagLevel}) · `
+            : "";
+          const count: string =
+            bucket.length > 1 ? ` · ${bucket.length} places` : "";
+          console.groupCollapsed(
+            `%c${criterion}%c${first.message}%c${count}`,
+            "font-weight:bold;color:#311b92;",
+            "font-weight:normal;",
+            "font-weight:bold;",
+          );
+          if (first.recommendation)
             console.log(
-              `%cRecommendation: %c${issue.recommendation}`,
+              `%cRecommendation: %c${first.recommendation}`,
               "font-style:italic;color:#01579b;",
               "",
             );
-          if (issue.wcagGuideline)
-            console.log(
-              `%cWCAG: %c${issue.wcagGuideline} (${issue.wcagLevel})`,
-              "font-style:italic;color:#311b92;",
-              "",
-            );
-          console.log("---");
+          for (const issue of bucket) logElements(issue);
+          console.groupEnd();
         }
 
         console.groupEnd();
