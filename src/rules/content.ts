@@ -163,7 +163,7 @@ const measureContrast = (
   textColor: RGBAColor,
   subject: string,
 ): ContrastMeasurement => {
-  const backdrop: Backdrop = getBackdrop(element, element);
+  const backdrop: Backdrop = getBackdrop(element, element, true);
   const pairs: Array<[RGBAColor, RGBAColor]> = backdrop.colors.map(
     (background: RGBAColor): [RGBAColor, RGBAColor] =>
       applyOpacity(

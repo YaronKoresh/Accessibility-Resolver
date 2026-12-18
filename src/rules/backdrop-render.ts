@@ -597,3 +597,23 @@ export const sampleRegion = (
   }
   return darkest && lightest ? [darkest, lightest] : null;
 };
+
+export const sampleRegions = (
+  rendered: RenderedBackdrop,
+  box: BoxRect,
+  regions: BoxRect[],
+): RGBAColor[] | null => {
+  let darkest: RGBAColor | null = null;
+  let lightest: RGBAColor | null = null;
+  for (const region of regions) {
+    const sampled: RGBAColor[] | null = sampleRegion(rendered, box, region);
+    if (!sampled) continue;
+    if (!darkest || luminanceOf(sampled[0]) < luminanceOf(darkest)) {
+      darkest = sampled[0];
+    }
+    if (!lightest || luminanceOf(sampled[1]) > luminanceOf(lightest)) {
+      lightest = sampled[1];
+    }
+  }
+  return darkest && lightest ? [darkest, lightest] : null;
+};

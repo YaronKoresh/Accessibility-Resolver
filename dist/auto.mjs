@@ -1547,6 +1547,21 @@ var sampleRegion = (rendered, box, region) => {
   }
   return darkest && lightest ? [darkest, lightest] : null;
 };
+var sampleRegions = (rendered, box, regions) => {
+  let darkest = null;
+  let lightest = null;
+  for (const region of regions) {
+    const sampled = sampleRegion(rendered, box, region);
+    if (!sampled) continue;
+    if (!darkest || luminanceOf(sampled[0]) < luminanceOf(darkest)) {
+      darkest = sampled[0];
+    }
+    if (!lightest || luminanceOf(sampled[1]) > luminanceOf(lightest)) {
+      lightest = sampled[1];
+    }
+  }
+  return darkest && lightest ? [darkest, lightest] : null;
+};
 
 // src/rules/visibility.ts
 var CLIPPING_OVERFLOWS = /* @__PURE__ */ new Set([
@@ -1674,17 +1689,39 @@ var isHiddenFromAssistiveTechnology = (element) => {
 var OPAQUE_ALPHA = 1;
 var GRADIENT_COLOR = /rgba?\([^()]*\)|#[0-9a-f]{3,8}\b/gi;
 var waitForBackdropImages = waitForBackdropRenders;
+var TEXT_NODE = 3;
+var MAX_TEXT_LINES = 8;
+var readTextRegions = (subject) => {
+  const owner = subject.ownerDocument;
+  if (typeof owner.createRange !== "function") return null;
+  const lines = [];
+  for (const node of Array.from(subject.childNodes)) {
+    if (node.nodeType !== TEXT_NODE || !(node.textContent ?? "").trim()) {
+      continue;
+    }
+    const range = owner.createRange();
+    range.selectNodeContents(node);
+    if (typeof range.getClientRects !== "function") return null;
+    for (const line of Array.from(range.getClientRects())) {
+      if (line.width > 0 && line.height > 0) lines.push(line);
+    }
+  }
+  return lines.length > 0 && lines.length <= MAX_TEXT_LINES ? lines : null;
+};
+var regionsOf = (subject, isTextOnly) => (isTextOnly ? readTextRegions(subject) : null) ?? [
+  subject.getBoundingClientRect()
+];
 var overlay = (colors, base) => colors.map((color) => blendColors(color, base));
-var readImageLayer = (element, style, subject) => {
+var readImageLayer = (element, style, subject, isTextOnly) => {
   const base = getEffectiveBackgroundColorOfElement(element);
   const rendered = requestBackdropRender(
     element,
     style
   );
-  const sampled = rendered ? sampleRegion(
+  const sampled = rendered ? sampleRegions(
     rendered,
     element.getBoundingClientRect(),
-    subject.getBoundingClientRect()
+    regionsOf(subject, isTextOnly)
   ) : null;
   if (sampled) {
     return {
@@ -1767,12 +1804,12 @@ var findLayerBehind = (subject) => {
   const below = readStack(subject, rect);
   return (below ? findInStack(subject, below) : null) ?? findPrecedingImage(subject, rect, below !== null);
 };
-var readMediaElement = (media, subject) => {
+var readMediaElement = (media, subject, isTextOnly) => {
   const rendered = media.tagName.toLowerCase() === "img" ? requestImageElementRender(media) : readMediaFrame(media);
-  const sampled = rendered ? sampleRegion(
+  const sampled = rendered ? sampleRegions(
     rendered,
     media.getBoundingClientRect(),
-    subject.getBoundingClientRect()
+    regionsOf(subject, isTextOnly)
   ) : null;
   return {
     colors: sampled ?? [getEffectiveBackgroundColorOfElement(media)],
@@ -1782,11 +1819,13 @@ var readMediaElement = (media, subject) => {
     source: media
   };
 };
-var readLayerBehind = (layer, subject) => {
-  if (layer.matches(MEDIA_SELECTOR)) return readMediaElement(layer, subject);
+var readLayerBehind = (layer, subject, isTextOnly) => {
+  if (layer.matches(MEDIA_SELECTOR)) {
+    return readMediaElement(layer, subject, isTextOnly);
+  }
   const style = window.getComputedStyle(layer);
   if (style.backgroundImage && style.backgroundImage !== "none") {
-    return readImageLayer(layer, style, subject);
+    return readImageLayer(layer, style, subject, isTextOnly);
   }
   return {
     colors: [parseCssColorString(style.backgroundColor)],
@@ -1796,21 +1835,21 @@ var readLayerBehind = (layer, subject) => {
     source: layer
   };
 };
-var getBackdrop = (element, subject = element) => {
+var getBackdrop = (element, subject = element, isTextOnly = false) => {
   const layers = [];
   let backdrop = null;
   const behind = findLayerBehind(subject);
   let current = element;
   while (current && !backdrop) {
     if (behind && current.contains(behind.element)) {
-      backdrop = readLayerBehind(behind.element, subject);
+      backdrop = readLayerBehind(behind.element, subject, isTextOnly);
       layers.push(...behind.overlays);
       break;
     }
     const style = window.getComputedStyle(current);
     const backgroundImage = style.backgroundImage;
     if (backgroundImage && backgroundImage !== "none") {
-      backdrop = readImageLayer(current, style, subject);
+      backdrop = readImageLayer(current, style, subject, isTextOnly);
       break;
     }
     const color = parseCssColorString(style.backgroundColor);
@@ -3250,7 +3289,7 @@ var runKeyboardChecks = (root = document, includeShadowDOM = true) => {
 
 // src/rules/accname.ts
 var NAME_DEPTH_LIMIT = 12;
-var TEXT_NODE = 3;
+var TEXT_NODE2 = 3;
 var ELEMENT_NODE = 1;
 var NO_NAME_FROM_CONTENT_ROLES = /* @__PURE__ */ new Set([
   "combobox",
@@ -3342,7 +3381,7 @@ var contentText = (element, depth, subject) => {
     ...ownedElements(element)
   ];
   for (const node of children) {
-    if (node.nodeType === TEXT_NODE) {
+    if (node.nodeType === TEXT_NODE2) {
       parts.push(node.textContent ?? "");
     } else if (node.nodeType === ELEMENT_NODE) {
       parts.push(textAlternative(node, depth + 1, false, subject));
@@ -3530,7 +3569,7 @@ var applyOpacity = (element, source, text, background) => {
   return [shownText, shownBackground];
 };
 var measureContrast = (element, textColor, subject) => {
-  const backdrop = getBackdrop(element, element);
+  const backdrop = getBackdrop(element, element, true);
   const pairs = backdrop.colors.map(
     (background) => applyOpacity(
       element,
