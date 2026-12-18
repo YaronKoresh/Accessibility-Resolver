@@ -89,7 +89,7 @@ describe("scanner console report", (): void => {
     expect(summary?.[0]).toContain(
       "6 focus and target size checks: 2 passed, 2 fixed, 2 still failing",
     );
-    expect(summary?.[1]).toBe("color: #c62828");
+    expect(summary?.[1]).toBe("color: #ef6c00");
     expect(findLine(lines, "Still Open: %c2")).toBeDefined();
     expect(findLine(lines, "Focus Visible (2.4.7)")).toBeUndefined();
   });
@@ -101,7 +101,7 @@ describe("scanner console report", (): void => {
     expect(summary?.[0]).toContain(
       "6 focus and target size checks: 2 passed, 0 fixed, 4 still failing",
     );
-    expect(summary?.[1]).toBe("color: #c62828");
+    expect(summary?.[1]).toBe("color: #ef6c00");
     expect(findLine(lines, "Still Open: %c4")).toBeDefined();
     expect(findLine(lines, "in the checks that ran")).toBeUndefined();
   });
@@ -122,5 +122,31 @@ describe("scanner console report", (): void => {
         .length,
     ).toBe(1);
     expect(findLine(lines, "%cMessage: ")).toBeUndefined();
+  });
+
+  it("colors the open count by the worst open severity", async (): Promise<void> => {
+    const clean: string[][] = await scanAndCollectLog(true);
+    expect(findLine(clean, "Still Open: %c0")?.[2]).toContain("#2e7d32");
+
+    const open: string[][] = await scanAndCollectLog(false);
+    const palette: Record<string, string> = {
+      Critical: "#c62828",
+      Moderate: "#ef6c00",
+      Minor: "#f9a825",
+      Info: "#1565c0",
+    };
+    const worst: string | undefined = Object.keys(palette).find(
+      (severity: string): boolean =>
+        findLine(open, `%c ${severity}: `) !== undefined,
+    );
+
+    expect(worst).toBeDefined();
+    for (const severity of Object.keys(palette)) {
+      const badge: string[] | undefined = findLine(open, `%c ${severity}: `);
+      if (badge) expect(badge[1]).toContain(palette[severity]);
+    }
+    expect(findLine(open, "Still Open: %c4")?.[2]).toContain(
+      palette[worst ?? ""],
+    );
   });
 });
