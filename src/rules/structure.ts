@@ -430,6 +430,9 @@ const mediaFindings = (element: Element): Finding[] => {
   return findings;
 };
 
+const isBackgroundAudio = (element: Element): boolean =>
+  tagOf(element) === "audio" && !element.hasAttribute("controls");
+
 const carouselFindings = (element: Element): Finding[] => {
   if (!element.matches(AUTOPLAY_CAROUSEL_SELECTOR)) return [];
   const hasPauseControl: boolean = Array.from(
@@ -495,6 +498,10 @@ export const runStructureChecks = (
       !element.closest("body") &&
       !(element.getRootNode() instanceof ShadowRoot)
     ) {
+      continue;
+    }
+    if (isBackgroundAudio(element)) {
+      findings.push(...mediaFindings(element));
       continue;
     }
     if (!computeElementRendered(element) || !isExposed(element)) continue;

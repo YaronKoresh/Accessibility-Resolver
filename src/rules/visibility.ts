@@ -52,6 +52,23 @@ export const getComposedParent = (element: Element): Element | null => {
     : null;
 };
 
+const skipsContent = (parent: Element, child: Element): boolean => {
+  if (
+    parent.tagName.toLowerCase() === "details" &&
+    !parent.hasAttribute("open")
+  ) {
+    const summary: Element | undefined = Array.from(parent.children).find(
+      (candidate: Element): boolean =>
+        candidate.tagName.toLowerCase() === "summary",
+    );
+    return summary !== child;
+  }
+  return (
+    window.getComputedStyle(parent).getPropertyValue("content-visibility") ===
+    "hidden"
+  );
+};
+
 export const computeElementRendered = (element: Element): boolean => {
   const ownStyle: CSSStyleDeclaration = window.getComputedStyle(element);
   if (ownStyle.visibility === "hidden" || ownStyle.visibility === "collapse") {
@@ -64,7 +81,9 @@ export const computeElementRendered = (element: Element): boolean => {
       return false;
     }
     if (node.parentElement?.shadowRoot && !node.assignedSlot) return false;
-    node = getComposedParent(node);
+    const parent: Element | null = getComposedParent(node);
+    if (parent && skipsContent(parent, node)) return false;
+    node = parent;
   }
 
   return true;

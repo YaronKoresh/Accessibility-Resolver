@@ -591,9 +591,15 @@ var traverseShadowDOM = (root = document, options = {}) => {
   traverse(root, null, 0);
   return result;
 };
+var DEFAULT_SHADOW_DEPTH = 10;
+var shadowDepthLimit = DEFAULT_SHADOW_DEPTH;
+var setShadowDepthLimit = (maxDepth = DEFAULT_SHADOW_DEPTH) => {
+  shadowDepthLimit = maxDepth;
+};
 var querySelectorAllWithShadow = (selector, root = document) => {
   const result = traverseShadowDOM(root, {
-    selector
+    selector,
+    maxDepth: shadowDepthLimit
   });
   return result.elements;
 };
@@ -1240,6 +1246,28 @@ var resolveOffset = (token, available, drawn) => {
   if (Number.isNaN(value)) return (available - drawn) / 2;
   return token.endsWith("%") ? (available - drawn) * value / 100 : value;
 };
+var fillRepeatedLayer = (context, image, tile, area, scale) => {
+  const naturalWidth = image.naturalWidth;
+  const naturalHeight = image.naturalHeight;
+  if (!naturalWidth || !naturalHeight) return false;
+  if (typeof context.createPattern !== "function") return false;
+  const pattern = context.createPattern(image, "repeat");
+  if (!pattern) return false;
+  const ratioX = tile.width / naturalWidth;
+  const ratioY = tile.height / naturalHeight;
+  context.save();
+  context.translate(tile.left * scale, tile.top * scale);
+  context.scale(ratioX * scale, ratioY * scale);
+  context.fillStyle = pattern;
+  context.fillRect(
+    (area.left - tile.left) / ratioX,
+    (area.top - tile.top) / ratioY,
+    area.width / ratioX,
+    area.height / ratioY
+  );
+  context.restore();
+  return true;
+};
 var drawImageLayer = (context, layer, image, box, scale) => {
   const [width, height] = resolveSize(layer.size, box, image);
   if (width <= 0 || height <= 0) return;
@@ -1249,6 +1277,30 @@ var drawImageLayer = (context, layer, image, box, scale) => {
   const repeats = layer.repeat.split(/\s+/);
   const repeatsX = repeats[0] === "repeat" || repeats[0] === "repeat-x";
   const repeatsY = (repeats[1] ?? repeats[0]) === "repeat" || repeats[0] === "repeat-y";
+  if (repeatsX || repeatsY) {
+    const areaLeft = repeatsX ? 0 : left;
+    const areaTop = repeatsY ? 0 : top;
+    const areaWidth = repeatsX ? box.width : width;
+    const areaHeight = repeatsY ? box.height : height;
+    const isFilled = fillRepeatedLayer(
+      context,
+      image,
+      {
+        left,
+        top,
+        width,
+        height
+      },
+      {
+        left: areaLeft,
+        top: areaTop,
+        width: areaWidth,
+        height: areaHeight
+      },
+      scale
+    );
+    if (isFilled) return;
+  }
   const startX = repeatsX ? left - Math.ceil(left / width) * width : left;
   const startY = repeatsY ? top - Math.ceil(top / height) * height : top;
   let tiles = 0;
@@ -1338,7 +1390,31 @@ var requestRender = (element, layers) => {
   pendingRenders.add(job);
   return void 0;
 };
-var requestBackdropRender = (element, style) => requestRender(element, readLayers(style));
+var OVERLAY_PSEUDO_ELEMENTS = ["::after", "::before"];
+var OVERLAY_POSITIONS = ["absolute", "fixed"];
+var EDGE_INSET = "0px";
+var isCoveringOverlay = (style) => style.content !== "" && style.content !== "none" && style.content !== "normal" && style.display !== "none" && style.visibility !== "hidden" && OVERLAY_POSITIONS.includes(style.position) && [style.top, style.right, style.bottom, style.left].every(
+  (inset) => inset === EDGE_INSET
+) && Number.parseFloat(style.opacity || "1") === 1 && !(Number.parseInt(style.zIndex, 10) < 0);
+var readOverlayLayers = (element) => {
+  const layers = [];
+  for (const pseudo of OVERLAY_PSEUDO_ELEMENTS) {
+    const style = window.getComputedStyle(element, pseudo);
+    if (!isCoveringOverlay(style)) continue;
+    layers.push(...readLayers(style));
+    const color = style.backgroundColor;
+    if (parseCssColorString(color)[3] > 0) {
+      layers.push({
+        image: `linear-gradient(${color}, ${color})`,
+        size: "auto",
+        position: "0% 0%",
+        repeat: "no-repeat"
+      });
+    }
+  }
+  return layers;
+};
+var requestBackdropRender = (element, style) => requestRender(element, [...readOverlayLayers(element), ...readLayers(style)]);
 var OBJECT_FIT_SIZES = {
   cover: "cover",
   contain: "contain",
@@ -1471,6 +1547,21 @@ var sampleRegion = (rendered, box, region) => {
   }
   return darkest && lightest ? [darkest, lightest] : null;
 };
+var sampleRegions = (rendered, box, regions) => {
+  let darkest = null;
+  let lightest = null;
+  for (const region of regions) {
+    const sampled = sampleRegion(rendered, box, region);
+    if (!sampled) continue;
+    if (!darkest || luminanceOf(sampled[0]) < luminanceOf(darkest)) {
+      darkest = sampled[0];
+    }
+    if (!lightest || luminanceOf(sampled[1]) > luminanceOf(lightest)) {
+      lightest = sampled[1];
+    }
+  }
+  return darkest && lightest ? [darkest, lightest] : null;
+};
 
 // src/rules/visibility.ts
 var CLIPPING_OVERFLOWS = /* @__PURE__ */ new Set([
@@ -1493,6 +1584,15 @@ var getComposedParent = (element) => {
   const rootNode = element.getRootNode();
   return typeof ShadowRoot !== "undefined" && rootNode instanceof ShadowRoot ? rootNode.host : null;
 };
+var skipsContent = (parent, child) => {
+  if (parent.tagName.toLowerCase() === "details" && !parent.hasAttribute("open")) {
+    const summary = Array.from(parent.children).find(
+      (candidate) => candidate.tagName.toLowerCase() === "summary"
+    );
+    return summary !== child;
+  }
+  return window.getComputedStyle(parent).getPropertyValue("content-visibility") === "hidden";
+};
 var computeElementRendered = (element) => {
   const ownStyle = window.getComputedStyle(element);
   if (ownStyle.visibility === "hidden" || ownStyle.visibility === "collapse") {
@@ -1504,7 +1604,9 @@ var computeElementRendered = (element) => {
       return false;
     }
     if (node.parentElement?.shadowRoot && !node.assignedSlot) return false;
-    node = getComposedParent(node);
+    const parent = getComposedParent(node);
+    if (parent && skipsContent(parent, node)) return false;
+    node = parent;
   }
   return true;
 };
@@ -1587,17 +1689,39 @@ var isHiddenFromAssistiveTechnology = (element) => {
 var OPAQUE_ALPHA = 1;
 var GRADIENT_COLOR = /rgba?\([^()]*\)|#[0-9a-f]{3,8}\b/gi;
 var waitForBackdropImages = waitForBackdropRenders;
+var TEXT_NODE = 3;
+var MAX_TEXT_LINES = 8;
+var readTextRegions = (subject) => {
+  const owner = subject.ownerDocument;
+  if (typeof owner.createRange !== "function") return null;
+  const lines = [];
+  for (const node of Array.from(subject.childNodes)) {
+    if (node.nodeType !== TEXT_NODE || !(node.textContent ?? "").trim()) {
+      continue;
+    }
+    const range = owner.createRange();
+    range.selectNodeContents(node);
+    if (typeof range.getClientRects !== "function") return null;
+    for (const line of Array.from(range.getClientRects())) {
+      if (line.width > 0 && line.height > 0) lines.push(line);
+    }
+  }
+  return lines.length > 0 && lines.length <= MAX_TEXT_LINES ? lines : null;
+};
+var regionsOf = (subject, isTextOnly) => (isTextOnly ? readTextRegions(subject) : null) ?? [
+  subject.getBoundingClientRect()
+];
 var overlay = (colors, base) => colors.map((color) => blendColors(color, base));
-var readImageLayer = (element, style, subject) => {
+var readImageLayer = (element, style, subject, isTextOnly) => {
   const base = getEffectiveBackgroundColorOfElement(element);
   const rendered = requestBackdropRender(
     element,
     style
   );
-  const sampled = rendered ? sampleRegion(
+  const sampled = rendered ? sampleRegions(
     rendered,
     element.getBoundingClientRect(),
-    subject.getBoundingClientRect()
+    regionsOf(subject, isTextOnly)
   ) : null;
   if (sampled) {
     return {
@@ -1680,12 +1804,12 @@ var findLayerBehind = (subject) => {
   const below = readStack(subject, rect);
   return (below ? findInStack(subject, below) : null) ?? findPrecedingImage(subject, rect, below !== null);
 };
-var readMediaElement = (media, subject) => {
+var readMediaElement = (media, subject, isTextOnly) => {
   const rendered = media.tagName.toLowerCase() === "img" ? requestImageElementRender(media) : readMediaFrame(media);
-  const sampled = rendered ? sampleRegion(
+  const sampled = rendered ? sampleRegions(
     rendered,
     media.getBoundingClientRect(),
-    subject.getBoundingClientRect()
+    regionsOf(subject, isTextOnly)
   ) : null;
   return {
     colors: sampled ?? [getEffectiveBackgroundColorOfElement(media)],
@@ -1695,11 +1819,13 @@ var readMediaElement = (media, subject) => {
     source: media
   };
 };
-var readLayerBehind = (layer, subject) => {
-  if (layer.matches(MEDIA_SELECTOR)) return readMediaElement(layer, subject);
+var readLayerBehind = (layer, subject, isTextOnly) => {
+  if (layer.matches(MEDIA_SELECTOR)) {
+    return readMediaElement(layer, subject, isTextOnly);
+  }
   const style = window.getComputedStyle(layer);
   if (style.backgroundImage && style.backgroundImage !== "none") {
-    return readImageLayer(layer, style, subject);
+    return readImageLayer(layer, style, subject, isTextOnly);
   }
   return {
     colors: [parseCssColorString(style.backgroundColor)],
@@ -1709,21 +1835,21 @@ var readLayerBehind = (layer, subject) => {
     source: layer
   };
 };
-var getBackdrop = (element, subject = element) => {
+var getBackdrop = (element, subject = element, isTextOnly = false) => {
   const layers = [];
   let backdrop = null;
   const behind = findLayerBehind(subject);
   let current = element;
   while (current && !backdrop) {
     if (behind && current.contains(behind.element)) {
-      backdrop = readLayerBehind(behind.element, subject);
+      backdrop = readLayerBehind(behind.element, subject, isTextOnly);
       layers.push(...behind.overlays);
       break;
     }
     const style = window.getComputedStyle(current);
     const backgroundImage = style.backgroundImage;
     if (backgroundImage && backgroundImage !== "none") {
-      backdrop = readImageLayer(current, style, subject);
+      backdrop = readImageLayer(current, style, subject, isTextOnly);
       break;
     }
     const color = parseCssColorString(style.backgroundColor);
@@ -1799,6 +1925,13 @@ var isFocused = (element) => {
   const root = element.getRootNode();
   return root.activeElement === element;
 };
+var matchesKeyboardFocus = (element) => {
+  try {
+    return element.matches(":focus-visible");
+  } catch {
+    return true;
+  }
+};
 var probeFocus = (element) => {
   if (!isProbeEnabled) return null;
   const known = probeCache.get(element);
@@ -1824,7 +1957,8 @@ var probeFocus = (element) => {
     boxShadow: style.boxShadow,
     hasIndicator: gainedIndicator(before, after),
     hasOutline: after.hasOutline && after.outline !== before.outline,
-    hasBox: getPointerTarget(element).state !== "empty"
+    hasBox: getPointerTarget(element).state !== "empty",
+    isKeyboardStyled: matchesKeyboardFocus(element)
   };
   target.blur();
   probeCache.set(element, result);
@@ -2649,29 +2783,50 @@ var describeImageBackdrop = (backdrop) => {
   return backdrop.isImageMeasured ? " Measured against the darkest and lightest colors of the background image or gradient behind the indicator." : " The background image behind the indicator could not be read, so the contrast was measured against the background color under it. Check it by eye.";
 };
 var checkFocusAppearance = (element) => {
+  const focusedStyle = getFocusedStyle(element);
   const declared = measureFocusAppearance(
     element,
-    getFocusedStyle(element)
+    focusedStyle
   );
   if (declared.passed) return declared;
   const probe = probeFocus(element);
-  if (!probe || !probe.hasOutline) return declared;
-  return measureFocusAppearance(element, { ...probe});
+  if (probe?.hasOutline) {
+    return measureFocusAppearance(element, { ...probe});
+  }
+  const isProbeConclusive = probe !== null && probe.isKeyboardStyled;
+  if (isProbeConclusive || !keepsBrowserFocusRing(element, focusedStyle)) {
+    return declared;
+  }
+  return {
+    ...declared,
+    passed: true,
+    message: "Browser default focus ring is kept; it could not be measured from the page",
+    recommendation: void 0
+  };
+};
+var keepsBrowserFocusRing = (element, focusedStyle) => {
+  if (focusedStyle.fromFocusRule) return false;
+  if (focusIndicatorStateOf(element).outlineSuppressed) return false;
+  const style = focusedStyle.outlineStyle;
+  if (style !== "none" && style !== "") return false;
+  const boxShadow = focusedStyle.boxShadow.trim();
+  return boxShadow === "" || /(?:^|\s)none$/i.test(boxShadow);
 };
 var measureFocusAppearance = (element, focusedStyle) => {
   const rect = element.getBoundingClientRect();
-  const outlineWidth = cssLengthToPx(
+  const minThickness = AR_CONFIG.WCAG_22_FOCUS_INDICATOR_MIN_THICKNESS_PX;
+  const outlineStyle = focusedStyle.outlineStyle;
+  const declaredWidth = cssLengthToPx(
     focusedStyle.outlineWidth,
     element
   );
+  const outlineWidth = outlineStyle === "auto" && declaredWidth > 0 ? Math.max(declaredWidth, minThickness) : declaredWidth;
   const outlineOffset = cssLengthToPx(
     focusedStyle.outlineOffset,
     element
   );
-  const outlineStyle = focusedStyle.outlineStyle;
   const outlineColor = focusedStyle.outlineColor;
   const perimeter = 2 * (rect.width + rect.height);
-  const minThickness = AR_CONFIG.WCAG_22_FOCUS_INDICATOR_MIN_THICKNESS_PX;
   const minArea = perimeter * minThickness;
   const focusIndicatorArea = outlineWidth > 0 ? perimeter * outlineWidth : 0;
   const backdrop = getOutlineBackdrop(element, outlineOffset);
@@ -3134,7 +3289,7 @@ var runKeyboardChecks = (root = document, includeShadowDOM = true) => {
 
 // src/rules/accname.ts
 var NAME_DEPTH_LIMIT = 12;
-var TEXT_NODE = 3;
+var TEXT_NODE2 = 3;
 var ELEMENT_NODE = 1;
 var NO_NAME_FROM_CONTENT_ROLES = /* @__PURE__ */ new Set([
   "combobox",
@@ -3226,7 +3381,7 @@ var contentText = (element, depth, subject) => {
     ...ownedElements(element)
   ];
   for (const node of children) {
-    if (node.nodeType === TEXT_NODE) {
+    if (node.nodeType === TEXT_NODE2) {
       parts.push(node.textContent ?? "");
     } else if (node.nodeType === ELEMENT_NODE) {
       parts.push(textAlternative(node, depth + 1, false, subject));
@@ -3414,7 +3569,7 @@ var applyOpacity = (element, source, text, background) => {
   return [shownText, shownBackground];
 };
 var measureContrast = (element, textColor, subject) => {
-  const backdrop = getBackdrop(element, element);
+  const backdrop = getBackdrop(element, element, true);
   const pairs = backdrop.colors.map(
     (background) => applyOpacity(
       element,
@@ -3480,10 +3635,21 @@ var checkTextContrast = (element) => measureTextContrast(element).result;
 var checkPlaceholderContrast = (element) => measurePlaceholderContrast(element).result;
 var showsPlaceholder = (element) => clean(element.getAttribute("placeholder")) !== "" && (element.value ?? "") === "";
 var collect = (selector, root, includeShadowDOM) => includeShadowDOM ? querySelectorAllWithShadow(selector, root) : Array.from(root.querySelectorAll(selector));
+var findShownImage = (element) => {
+  if (element.tagName.toLowerCase() !== "area") return element;
+  const name = clean(element.closest("map")?.getAttribute("name"));
+  if (!name) return null;
+  const scope = element.getRootNode();
+  if (typeof scope.querySelectorAll !== "function") return null;
+  return Array.from(scope.querySelectorAll("img[usemap], object[usemap]")).find(
+    (image) => clean(image.getAttribute("usemap")).replace(/^#/, "") === name && !isHiddenFromAssistiveTechnology(image)
+  ) ?? null;
+};
 var runContentChecks = (root = document, includeShadowDOM = true) => {
   const results = [];
   for (const element of collect(IMAGE_SELECTOR, root, includeShadowDOM)) {
-    if (isHiddenFromAssistiveTechnology(element)) continue;
+    const shown = findShownImage(element);
+    if (!shown || isHiddenFromAssistiveTechnology(shown)) continue;
     results.push(checkImageAlternative(element));
   }
   for (const element of collect(
@@ -4235,6 +4401,7 @@ var mediaFindings = (element) => {
   }
   return findings;
 };
+var isBackgroundAudio = (element) => tagOf(element) === "audio" && !element.hasAttribute("controls");
 var carouselFindings = (element) => {
   if (!element.matches(AUTOPLAY_CAROUSEL_SELECTOR)) return [];
   const hasPauseControl2 = Array.from(
@@ -4287,6 +4454,10 @@ var runStructureChecks = (root = document, includeShadowDOM = true, checksPage =
   findings.push(...checkDuplicateIds(elements));
   for (const element of elements) {
     if (!element.closest("body") && !(element.getRootNode() instanceof ShadowRoot)) {
+      continue;
+    }
+    if (isBackgroundAudio(element)) {
+      findings.push(...mediaFindings(element));
       continue;
     }
     if (!computeElementRendered(element) || !isExposed(element)) continue;
@@ -4765,13 +4936,31 @@ var SEVERITY_ORDER = [
   "Minor",
   "Info"
 ];
+var REPORT_COLORS = {
+  ok: "#2e7d32",
+  info: "#1565c0",
+  warning: "#f9a825",
+  severe: "#ef6c00",
+  critical: "#c62828",
+  neutral: "#546e7a"
+};
 var SEVERITY_COLORS = {
-  Critical: "#c62828",
-  Moderate: "#ef6c00",
-  Minor: "#0277bd",
-  Info: "#546e7a"
+  Critical: REPORT_COLORS.critical,
+  Moderate: REPORT_COLORS.severe,
+  Minor: REPORT_COLORS.warning,
+  Info: REPORT_COLORS.info
+};
+var getWorstOpenColor = (issues) => {
+  for (const severity of SEVERITY_ORDER) {
+    const isOpen = issues.some(
+      (issue) => issue.severity === severity && !issue.isAutofixed && issue.isBeyondTarget !== true
+    );
+    if (isOpen) return SEVERITY_COLORS[severity];
+  }
+  return REPORT_COLORS.ok;
 };
 var MAX_RESCAN_BACKOFF_STEPS = 4;
+var USER_INPUT_EVENTS = ["pointerdown", "keydown"];
 var RESCAN_MAX_WAIT_FACTOR = 2;
 var MOTION_SAMPLE_GAP_MS = 50;
 var MOTION_SETTLE_POLL_MS = 100;
@@ -4785,6 +4974,26 @@ var WCAG_PRINCIPLE_NAMES = {
   "4": "Robust"
 };
 var HIDDEN_REFERENCE_NOTE = "The element is hidden from assistive technology right now, so this matters once it is shown.";
+var groupSameIssues = (issues) => {
+  const buckets = /* @__PURE__ */ new Map();
+  for (const issue of issues) {
+    const key = [
+      issue.wcagGuideline ?? "",
+      issue.message,
+      issue.recommendation ?? ""
+    ].join("\n");
+    const bucket = buckets.get(key);
+    if (bucket) bucket.push(issue);
+    else buckets.set(key, [issue]);
+  }
+  return [...buckets.values()].sort(
+    (a, b) => (a[0].wcagGuideline ?? "").localeCompare(
+      b[0].wcagGuideline ?? "",
+      void 0,
+      { numeric: true }
+    )
+  );
+};
 var logElements = (issue) => {
   const elements = [
     ...issue.element ? [issue.element] : [],
@@ -5080,6 +5289,7 @@ var AccessibilityScanner = class {
   lastScanMs = 0;
   quietRescans = 0;
   requestRescan = null;
+  userInputListener = null;
   motionTracker = createMotionTracker({
     onMotion: () => {
       this.requestRescan?.();
@@ -5098,6 +5308,7 @@ var AccessibilityScanner = class {
   async runScan(root, isRescan) {
     if (this.options.waitForMotion) await waitForMotionToSettle(root);
     setFocusProbeEnabled(this.options.probeFocus);
+    setShadowDepthLimit(this.options.maxShadowDepth);
     const startTime = performance.now();
     const gathered = [];
     const target = resolveConformanceTarget(
@@ -5135,7 +5346,7 @@ var AccessibilityScanner = class {
       if (report.shadowDOMInfo.shadowRootsCount > 0 && this.options.logResults && !isRescan) {
         console.log(
           `%c[Shadow DOM] Found ${report.shadowDOMInfo.shadowRootsCount} shadow root(s), max depth: ${report.shadowDOMInfo.maxDepthReached}`,
-          "color: #6a1b9a"
+          `color: ${REPORT_COLORS.info}`
         );
       }
     }
@@ -5191,17 +5402,18 @@ var AccessibilityScanner = class {
       this.options.reportBeyondTarget
     );
     const changes = compareIssues(this.hasScanned ? this.issues : [], collected);
-    const isRepeatedQuietRescan = isRescan && this.quietRescans > 0 && changes.newIssues.length === 0 && changes.resolvedIssues.length === 0;
+    const isUnchangedRescan = isRescan && changes.newIssues.length === 0 && changes.resolvedIssues.length === 0;
+    const isRepeatedQuietRescan = isUnchangedRescan && this.quietRescans > 0;
     const logsResults = this.options.logResults && !isRepeatedQuietRescan;
-    if (logsResults) {
+    if (logsResults && !isUnchangedRescan) {
       const summary = getWCAG22Summary(targetResults);
       const fixed = targetResults.filter(
         (r) => !r.passed && r.isAutofixed === true
       ).length;
       const open = summary.failed - fixed;
       console.log(
-        `%c[${describeConformanceTarget(target)}] ${summary.total} element checks: ${summary.passed} passed, ${fixed} fixed, ${open} still failing`,
-        open > 0 ? "color: #c62828" : "color: #2e7d32"
+        `%c[${describeConformanceTarget(target)}] ${summary.total} focus and target size checks: ${summary.passed} passed, ${fixed} fixed, ${open} still failing`,
+        `color: ${open > 0 ? REPORT_COLORS.severe : REPORT_COLORS.info}`
       );
       if (summary.targetSizeIssues > 0) {
         console.log(
@@ -5314,7 +5526,7 @@ var AccessibilityScanner = class {
   logReport(report) {
     console.log(
       "\n%c Accessibility Scan Report ",
-      "font-size:1.3em;font-weight:bold;color:#003973;padding:5px;background:#e3f2fd;border-bottom:2px solid #003973;"
+      `font-size:1.3em;font-weight:bold;color:${REPORT_COLORS.info};padding:5px;background:#e3f2fd;border-bottom:2px solid ${REPORT_COLORS.info};`
     );
     const fixedTotal = this.fixedHistory.length;
     const openTotal = report.unresolvedCount;
@@ -5325,19 +5537,19 @@ var AccessibilityScanner = class {
     );
     console.log(
       `%cAuto-Fixed: %c${fixedTotal}`,
-      "font-weight:bold;color:green;",
-      `font-weight:normal;color:${fixedTotal > 0 ? "green" : "grey"};`
+      "font-weight:bold;",
+      `font-weight:normal;color:${fixedTotal > 0 ? REPORT_COLORS.ok : REPORT_COLORS.neutral};`
     );
     console.log(
       `%cStill Open: %c${openTotal}`,
-      "font-weight:bold;color:red;",
-      `font-weight:normal;color:${openTotal > 0 ? "red" : "green"};`
+      "font-weight:bold;",
+      `font-weight:bold;color:${getWorstOpenColor(report.issues)};`
     );
     if (report.beyondTargetCount > 0) {
       console.log(
         `%cBeyond ${describeConformanceTarget(report.conformanceTarget)}: %c${report.beyondTargetCount} (listed as Info, not counted as open, not auto-fixed)`,
-        "font-weight:bold;color:#546e7a;",
-        "font-weight:normal;color:#546e7a;"
+        `font-weight:bold;color:${REPORT_COLORS.info};`,
+        `font-weight:normal;color:${REPORT_COLORS.info};`
       );
     }
     console.log(
@@ -5350,7 +5562,7 @@ var AccessibilityScanner = class {
     if (openTotal === 0) {
       console.log(
         "%cNo open issues in the checks that ran. Other WCAG criteria are not checked.",
-        "color:green;font-weight:bold;font-size:1.1em;"
+        `color:${REPORT_COLORS.ok};font-weight:bold;font-size:1.1em;`
       );
     }
   }
@@ -5363,13 +5575,13 @@ var AccessibilityScanner = class {
     if (newOpenCount === 0 && newFixedCount === 0 && resolvedCount === 0) {
       console.log(
         "%c[Rescan] No change since the previous scan. The report above is still current.",
-        "font-weight:bold;color:#003973;"
+        `font-weight:bold;color:${REPORT_COLORS.info};`
       );
       return;
     }
     console.log(
       `%c[Rescan] Changes since the previous scan: ${newOpenCount} new open, ${newFixedCount} newly fixed, ${resolvedCount} resolved.`,
-      "font-weight:bold;color:#003973;"
+      `font-weight:bold;color:${REPORT_COLORS.info};`
     );
     this.logReport(report);
   }
@@ -5377,7 +5589,7 @@ var AccessibilityScanner = class {
     if (issues.length === 0) return;
     console.groupCollapsed(
       `%c Auto-Fixed: ${issues.length} `,
-      "color:white;background-color:#2e7d32;padding:3px 7px;border-radius:3px;font-weight:bold;"
+      `color:white;background-color:${REPORT_COLORS.ok};padding:3px 7px;border-radius:3px;font-weight:bold;`
     );
     for (const issue of issues) {
       console.log(`%cFound: %c${issue.message}`, "font-weight:bold;", "");
@@ -5385,13 +5597,13 @@ var AccessibilityScanner = class {
       if (issue.wcagGuideline)
         console.log(
           `%cWCAG: %c${issue.wcagGuideline} (${issue.wcagLevel})`,
-          "font-style:italic;color:#311b92;",
+          `font-style:italic;color:${REPORT_COLORS.neutral};`,
           ""
         );
       if (issue.fix) {
         console.log(
           `%cFix: %c${issue.fix.description}`,
-          "font-style:italic;color:#2e7d32;",
+          `font-style:italic;color:${REPORT_COLORS.ok};`,
           ""
         );
         if (issue.fix.changes.length === 0) {
@@ -5471,24 +5683,26 @@ var AccessibilityScanner = class {
       if (issues.length > 0) {
         console.groupCollapsed(
           `%c ${severity}: ${issues.length} `,
-          `color:white;background-color:${SEVERITY_COLORS[severity]};padding:3px 7px;border-radius:3px;font-weight:bold;`
+          `color:${severity === "Minor" ? "black" : "white"};background-color:${SEVERITY_COLORS[severity]};padding:3px 7px;border-radius:3px;font-weight:bold;`
         );
-        for (const issue of issues) {
-          console.log(`%cMessage: %c${issue.message}`, "font-weight:bold;", "");
-          logElements(issue);
-          if (issue.recommendation)
+        for (const bucket of groupSameIssues(issues)) {
+          const first = bucket[0];
+          const criterion = first.wcagGuideline ? `${first.wcagGuideline} (${first.wcagLevel}) \xB7 ` : "";
+          const count = bucket.length > 1 ? ` \xB7 ${bucket.length} places` : "";
+          console.groupCollapsed(
+            `%c${criterion}%c${first.message}%c${count}`,
+            `font-weight:bold;color:${REPORT_COLORS.neutral};`,
+            "font-weight:normal;",
+            "font-weight:bold;"
+          );
+          if (first.recommendation)
             console.log(
-              `%cRecommendation: %c${issue.recommendation}`,
-              "font-style:italic;color:#01579b;",
+              `%cRecommendation: %c${first.recommendation}`,
+              `font-style:italic;color:${REPORT_COLORS.info};`,
               ""
             );
-          if (issue.wcagGuideline)
-            console.log(
-              `%cWCAG: %c${issue.wcagGuideline} (${issue.wcagLevel})`,
-              "font-style:italic;color:#311b92;",
-              ""
-            );
-          console.log("---");
+          for (const issue of bucket) logElements(issue);
+          console.groupEnd();
         }
         console.groupEnd();
       }
@@ -5509,6 +5723,23 @@ var AccessibilityScanner = class {
     this.observedShadowRoots = this.options.includeShadowDOM ? collectOpenShadowRoots(root, this.options.maxShadowDepth) : [];
     for (const shadowRoot of this.observedShadowRoots) {
       observer.observe(shadowRoot, MUTATION_OBSERVER_OPTIONS);
+    }
+  }
+  clearUserInputListener() {
+    if (!this.userInputListener) return;
+    for (const type of USER_INPUT_EVENTS) {
+      window.removeEventListener(type, this.userInputListener, {
+        capture: true
+      });
+    }
+    this.userInputListener = null;
+  }
+  watchUserInput(listener) {
+    this.clearUserInputListener();
+    if (typeof window.addEventListener !== "function") return;
+    this.userInputListener = listener;
+    for (const type of USER_INPUT_EVENTS) {
+      window.addEventListener(type, listener, { capture: true, passive: true });
     }
   }
   clearShadowAttachListener() {
@@ -5540,9 +5771,9 @@ var AccessibilityScanner = class {
         async () => {
           this.mutationDebounceTimeout = null;
           if (this.quietRescans === 0) {
-            console.warn(
+            console.log(
               "%cDOM has changed. Re-running accessibility scan...",
-              "color:orange;font-weight:bold;"
+              `color:${REPORT_COLORS.info};font-weight:bold;`
             );
           }
           observer.disconnect();
@@ -5566,6 +5797,11 @@ var AccessibilityScanner = class {
     };
     const observer = new MutationObserver(scheduleRescan);
     this.requestRescan = scheduleRescan;
+    this.watchUserInput(() => {
+      if (this.quietRescans === 0) return;
+      this.quietRescans = 0;
+      if (this.mutationDebounceTimeout !== null) scheduleRescan();
+    });
     this.mutationObserver = observer;
     this.attachMutationObserver(observer, root);
     if (this.options.includeShadowDOM) {
@@ -5586,6 +5822,7 @@ var AccessibilityScanner = class {
   disconnectMutationObserver() {
     this.quietRescans = 0;
     this.requestRescan = null;
+    this.clearUserInputListener();
     this.clearMutationDebounce();
     this.clearShadowAttachListener();
     if (this.mutationObserver) {
@@ -5615,11 +5852,11 @@ var VERSION = "1.1.0";
 var init = (options = {}) => {
   console.log(
     "%c Made by Yaron Koresh ",
-    "background:#4CAF50;color:white;font-size:1em;font-weight:bold;padding:5px 10px;border-radius:3px;"
+    "background:#1565c0;color:white;font-size:1em;font-weight:bold;padding:5px 10px;border-radius:3px;"
   );
   console.log(
     `%c Accessibility Resolver v${VERSION} - ESM Edition `,
-    "background:#1976d2;color:white;font-size:0.9em;padding:3px 8px;border-radius:3px;"
+    "background:#1565c0;color:white;font-size:0.9em;padding:3px 8px;border-radius:3px;"
   );
   const scanner = new AccessibilityScanner({
     includeShadowDOM: true,
@@ -5628,8 +5865,11 @@ var init = (options = {}) => {
     ...options
   });
   scanner.scan().then((report) => {
-    window.accessibilityScanGlobalResults = report;
-    scanner.setupMutationObserver();
+    const store = (latest) => {
+      window.accessibilityScanGlobalResults = latest;
+    };
+    store(report);
+    scanner.setupMutationObserver(store);
     return void 0;
   }).catch((error) => {
     console.error("Accessibility Resolver failed to initialize:", error);

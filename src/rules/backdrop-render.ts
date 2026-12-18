@@ -1,4 +1,8 @@
-import { getEffectiveBackgroundColorOfElement, type RGBAColor } from "../utils";
+import {
+  getEffectiveBackgroundColorOfElement,
+  parseCssColorString,
+  type RGBAColor,
+} from "../utils";
 
 import type { BoxRect } from "./visibility";
 
@@ -18,7 +22,7 @@ interface RenderEntry {
   value: RenderedBackdrop | null | undefined;
 }
 
-interface LayerStyle {
+export interface LayerStyle {
   image: string;
 
   size: string;
@@ -191,7 +195,36 @@ const resolveOffset = (
     : value;
 };
 
-const drawImageLayer = (
+const fillRepeatedLayer = (
+  context: CanvasRenderingContext2D,
+  image: HTMLImageElement,
+  tile: BoxRect,
+  area: BoxRect,
+  scale: number,
+): boolean => {
+  const naturalWidth: number = image.naturalWidth;
+  const naturalHeight: number = image.naturalHeight;
+  if (!naturalWidth || !naturalHeight) return false;
+  if (typeof context.createPattern !== "function") return false;
+  const pattern: CanvasPattern | null = context.createPattern(image, "repeat");
+  if (!pattern) return false;
+  const ratioX: number = tile.width / naturalWidth;
+  const ratioY: number = tile.height / naturalHeight;
+  context.save();
+  context.translate(tile.left * scale, tile.top * scale);
+  context.scale(ratioX * scale, ratioY * scale);
+  context.fillStyle = pattern;
+  context.fillRect(
+    (area.left - tile.left) / ratioX,
+    (area.top - tile.top) / ratioY,
+    area.width / ratioX,
+    area.height / ratioY,
+  );
+  context.restore();
+  return true;
+};
+
+export const drawImageLayer = (
   context: CanvasRenderingContext2D,
   layer: LayerStyle,
   image: HTMLImageElement,
@@ -208,6 +241,34 @@ const drawImageLayer = (
     repeats[0] === "repeat" || repeats[0] === "repeat-x";
   const repeatsY: boolean =
     (repeats[1] ?? repeats[0]) === "repeat" || repeats[0] === "repeat-y";
+  if (repeatsX || repeatsY) {
+    const areaLeft: number = repeatsX ? 0 : left;
+    const areaTop: number = repeatsY ? 0 : top;
+    const areaWidth: number = repeatsX ? box.width : width;
+    const areaHeight: number = repeatsY ? box.height : height;
+    const isFilled: boolean = fillRepeatedLayer(
+      context,
+      image,
+      {
+        left,
+        top,
+        right: left + width,
+        bottom: top + height,
+        width,
+        height,
+      },
+      {
+        left: areaLeft,
+        top: areaTop,
+        right: areaLeft + areaWidth,
+        bottom: areaTop + areaHeight,
+        width: areaWidth,
+        height: areaHeight,
+      },
+      scale,
+    );
+    if (isFilled) return;
+  }
   const startX: number = repeatsX
     ? left - Math.ceil(left / width) * width
     : left;
@@ -322,11 +383,47 @@ const requestRender = (
   return undefined;
 };
 
+const OVERLAY_PSEUDO_ELEMENTS: ReadonlyArray<string> = ["::after", "::before"];
+const OVERLAY_POSITIONS: ReadonlyArray<string> = ["absolute", "fixed"];
+const EDGE_INSET = "0px" as const;
+
+const isCoveringOverlay = (style: CSSStyleDeclaration): boolean =>
+  style.content !== "" &&
+  style.content !== "none" &&
+  style.content !== "normal" &&
+  style.display !== "none" &&
+  style.visibility !== "hidden" &&
+  OVERLAY_POSITIONS.includes(style.position) &&
+  [style.top, style.right, style.bottom, style.left].every(
+    (inset: string): boolean => inset === EDGE_INSET,
+  ) &&
+  Number.parseFloat(style.opacity || "1") === 1 &&
+  !(Number.parseInt(style.zIndex, 10) < 0);
+
+export const readOverlayLayers = (element: Element): LayerStyle[] => {
+  const layers: LayerStyle[] = [];
+  for (const pseudo of OVERLAY_PSEUDO_ELEMENTS) {
+    const style: CSSStyleDeclaration = window.getComputedStyle(element, pseudo);
+    if (!isCoveringOverlay(style)) continue;
+    layers.push(...readLayers(style));
+    const color: string = style.backgroundColor;
+    if (parseCssColorString(color)[3] > 0) {
+      layers.push({
+        image: `linear-gradient(${color}, ${color})`,
+        size: "auto",
+        position: "0% 0%",
+        repeat: "no-repeat",
+      });
+    }
+  }
+  return layers;
+};
+
 export const requestBackdropRender = (
   element: Element,
   style: CSSStyleDeclaration,
 ): RenderedBackdrop | null | undefined =>
-  requestRender(element, readLayers(style));
+  requestRender(element, [...readOverlayLayers(element), ...readLayers(style)]);
 
 const OBJECT_FIT_SIZES: Readonly<Record<string, string>> = {
   cover: "cover",
@@ -496,6 +593,26 @@ export const sampleRegion = (
       if (!lightest || luminanceOf(pixel) > luminanceOf(lightest)) {
         lightest = pixel;
       }
+    }
+  }
+  return darkest && lightest ? [darkest, lightest] : null;
+};
+
+export const sampleRegions = (
+  rendered: RenderedBackdrop,
+  box: BoxRect,
+  regions: BoxRect[],
+): RGBAColor[] | null => {
+  let darkest: RGBAColor | null = null;
+  let lightest: RGBAColor | null = null;
+  for (const region of regions) {
+    const sampled: RGBAColor[] | null = sampleRegion(rendered, box, region);
+    if (!sampled) continue;
+    if (!darkest || luminanceOf(sampled[0]) < luminanceOf(darkest)) {
+      darkest = sampled[0];
+    }
+    if (!lightest || luminanceOf(sampled[1]) > luminanceOf(lightest)) {
+      lightest = sampled[1];
     }
   }
   return darkest && lightest ? [darkest, lightest] : null;

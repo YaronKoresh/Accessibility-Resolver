@@ -277,3 +277,41 @@ describe("scanner reports content issues", (): void => {
     expect(report.contentResults?.length).toBeGreaterThan(0);
   });
 });
+
+describe("image map areas", (): void => {
+  const hideAreas = "<style>area{display:none}</style>";
+  const missing = (html: string): string[] =>
+    failed(
+      ((): ContentCheckResult[] => {
+        document.body.innerHTML = hideAreas + html;
+        return runContentChecks(document);
+      })(),
+      "1.1.1",
+    ).map((result: ContentCheckResult): string =>
+      result.element.tagName.toLowerCase(),
+    );
+
+  it("reports an area without a text alternative", (): void => {
+    expect(
+      missing(
+        "<img src='a.png' alt='Regions' usemap='#regions'><map name='regions'><area href='#north' coords='0,0,9,9'></map>",
+      ),
+    ).toEqual(["area"]);
+  });
+
+  it("passes an area with a text alternative", (): void => {
+    expect(
+      missing(
+        "<img src='a.png' alt='Regions' usemap='#regions'><map name='regions'><area href='#north' alt='North' coords='0,0,9,9'></map>",
+      ),
+    ).toEqual([]);
+  });
+
+  it("skips an area whose image is hidden or missing", (): void => {
+    expect(
+      missing(
+        "<img src='a.png' alt='Regions' usemap='#regions' style='display:none'><map name='regions'><area href='#north'></map><map name='unused'><area href='#south'></map>",
+      ),
+    ).toEqual([]);
+  });
+});

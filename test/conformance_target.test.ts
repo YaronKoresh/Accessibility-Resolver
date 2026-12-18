@@ -232,7 +232,7 @@ describe("scanner conformance target", (): void => {
     });
     expect(
       lines.some((line: string): boolean =>
-        line.includes("[WCAG 2.0 AA] 2 element checks"),
+        line.includes("[WCAG 2.0 AA] 2 focus and target size checks"),
       ),
     ).toBe(true);
     expect(

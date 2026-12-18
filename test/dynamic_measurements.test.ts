@@ -251,3 +251,86 @@ describe("scan of a page in motion", (): void => {
     expect(Date.now() - started).toBeLessThan(140);
   });
 });
+
+describe("focus ring drawn by the browser", (): void => {
+  const check = (style: string): FocusAppearanceCheckResult =>
+    checkFocusAppearance(
+      page("", `<button id='target' style='${style}'>Go</button>`),
+    );
+
+  it("accepts the default ring, which browsers paint thicker than its declared width", (): void => {
+    const ring: FocusAppearanceCheckResult = check(
+      "outline-width: 1px; outline-style: auto; outline-color: rgb(16, 16, 16)",
+    );
+    expect(ring.passed).toBe(true);
+    expect(ring.measurements?.outlineWidth).toBeGreaterThanOrEqual(2);
+  });
+
+  it("still reports a default ring with too little contrast", (): void => {
+    expect(
+      check(
+        "outline-width: 1px; outline-style: auto; outline-color: rgb(240, 240, 240)",
+      ).passed,
+    ).toBe(false);
+  });
+
+  it("still reports a thin outline the page draws itself", (): void => {
+    expect(
+      check(
+        "outline-width: 1px; outline-style: solid; outline-color: rgb(16, 16, 16)",
+      ).passed,
+    ).toBe(false);
+  });
+
+  it("does not invent a ring when the width is zero", (): void => {
+    expect(
+      check(
+        "outline-width: 0px; outline-style: auto; outline-color: rgb(16, 16, 16)",
+      ).passed,
+    ).toBe(false);
+  });
+});
+
+describe("browser focus ring that cannot be probed", (): void => {
+  it("is not reported when probing is turned off", (): void => {
+    setFocusProbeEnabled(false);
+    const result: FocusAppearanceCheckResult = checkFocusAppearance(
+      page("", BUTTON),
+    );
+    expect(result.passed).toBe(true);
+    expect(result.message).toContain("Browser default focus ring");
+  });
+
+  it("is not reported while the user has the focus elsewhere", (): void => {
+    const target: HTMLElement = page(
+      "",
+      `<button id='other'>Other</button>${BUTTON}`,
+    );
+    document.getElementById("other")!.focus();
+    expect(checkFocusAppearance(target).passed).toBe(true);
+    expect(document.activeElement?.id).toBe("other");
+  });
+
+  it("is still reported when the page removes the outline", (): void => {
+    setFocusProbeEnabled(false);
+    expect(checkFocusAppearance(page(".b{outline:none}", BUTTON)).passed).toBe(
+      false,
+    );
+  });
+
+  it("is still measured when the page styles the focus itself", (): void => {
+    setFocusProbeEnabled(false);
+    const result: FocusAppearanceCheckResult = checkFocusAppearance(
+      page(".b:focus{outline:1px solid rgb(0, 0, 0)}", BUTTON),
+    );
+    expect(result.passed).toBe(false);
+    expect(result.measurements?.outlineWidth).toBe(1);
+  });
+
+  it("is still reported when focusing the element shows no ring", (): void => {
+    const result: FocusAppearanceCheckResult = checkFocusAppearance(
+      page("", BUTTON),
+    );
+    expect(result.passed).toBe(false);
+  });
+});

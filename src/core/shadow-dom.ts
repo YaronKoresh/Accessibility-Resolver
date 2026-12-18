@@ -90,12 +90,22 @@ export const traverseShadowDOM = (
   return result;
 };
 
+const DEFAULT_SHADOW_DEPTH = 10 as const;
+let shadowDepthLimit: number = DEFAULT_SHADOW_DEPTH;
+
+export const setShadowDepthLimit = (
+  maxDepth: number = DEFAULT_SHADOW_DEPTH,
+): void => {
+  shadowDepthLimit = maxDepth;
+};
+
 export const querySelectorAllWithShadow = (
   selector: string,
   root: Element | Document = document,
 ): Element[] => {
   const result: ShadowDOMTraversalResult = traverseShadowDOM(root, {
     selector,
+    maxDepth: shadowDepthLimit,
   });
   return result.elements;
 };

@@ -163,7 +163,7 @@ const measureContrast = (
   textColor: RGBAColor,
   subject: string,
 ): ContrastMeasurement => {
-  const backdrop: Backdrop = getBackdrop(element, element);
+  const backdrop: Backdrop = getBackdrop(element, element, true);
   const pairs: Array<[RGBAColor, RGBAColor]> = backdrop.colors.map(
     (background: RGBAColor): [RGBAColor, RGBAColor] =>
       applyOpacity(
@@ -265,13 +265,30 @@ const collect = (
     ? querySelectorAllWithShadow(selector, root)
     : Array.from(root.querySelectorAll(selector));
 
+const findShownImage = (element: Element): Element | null => {
+  if (element.tagName.toLowerCase() !== "area") return element;
+  const name: string = clean(element.closest("map")?.getAttribute("name"));
+  if (!name) return null;
+  const scope: Document | ShadowRoot = element.getRootNode() as
+    Document | ShadowRoot;
+  if (typeof scope.querySelectorAll !== "function") return null;
+  return (
+    Array.from(scope.querySelectorAll("img[usemap], object[usemap]")).find(
+      (image: Element): boolean =>
+        clean(image.getAttribute("usemap")).replace(/^#/, "") === name &&
+        !isHiddenFromAssistiveTechnology(image),
+    ) ?? null
+  );
+};
+
 export const runContentChecks = (
   root: Element | Document = document,
   includeShadowDOM: boolean = true,
 ): ContentCheckResult[] => {
   const results: ContentCheckResult[] = [];
   for (const element of collect(IMAGE_SELECTOR, root, includeShadowDOM)) {
-    if (isHiddenFromAssistiveTechnology(element)) continue;
+    const shown: Element | null = findShownImage(element);
+    if (!shown || isHiddenFromAssistiveTechnology(shown)) continue;
     results.push(checkImageAlternative(element));
   }
   for (const element of collect(

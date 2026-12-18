@@ -213,3 +213,79 @@ describe("scanner mutation observer", (): void => {
     },
   );
 });
+
+describe("rescan delay after a quiet period", (): void => {
+  const QUIET_RESCANS = 5 as const;
+  const PROMPT_MS = 250 as const;
+
+  const settleIntoBackoff = async (): Promise<{
+    scanner: AccessibilityScanner;
+    reports: ScanReport[];
+    box: HTMLElement;
+  }> => {
+    document.body.innerHTML = "<div id='box'>Text</div>";
+    vi.spyOn(console, "warn").mockImplementation((): void => {
+      void 0;
+    });
+    const scanner: AccessibilityScanner = new AccessibilityScanner({
+      autoFix: false,
+      logResults: false,
+      waitForMotion: false,
+      mutationDebounceMs: 30,
+    });
+    await scanner.scan();
+    const reports: ScanReport[] = [];
+    scanner.setupMutationObserver((report: ScanReport): void => {
+      reports.push(report);
+    });
+    const box: HTMLElement = document.getElementById("box")!;
+    for (let round: number = 1; round <= QUIET_RESCANS; round++) {
+      box.className = `round-${round}`;
+      for (let waited: number = 0; reports.length < round; waited += 20) {
+        if (waited > 4000) throw new Error("the quiet rescan never ran");
+        await waitFor(20);
+      }
+    }
+    return { scanner, reports, box };
+  };
+
+  it("keeps the long delay while nobody uses the page", async (): Promise<void> => {
+    const { scanner, reports, box } = await settleIntoBackoff();
+    box.insertAdjacentHTML("afterend", "<img src='a.png'>");
+    await waitFor(PROMPT_MS);
+    expect(reports).toHaveLength(QUIET_RESCANS);
+    scanner.disconnectMutationObserver();
+  });
+
+  it("rescans promptly once the user presses a key or a pointer", async (): Promise<void> => {
+    const { scanner, reports, box } = await settleIntoBackoff();
+    window.dispatchEvent(new window.Event("keydown"));
+    box.insertAdjacentHTML("afterend", "<img src='a.png'>");
+    await waitFor(PROMPT_MS);
+    expect(reports).toHaveLength(QUIET_RESCANS + 1);
+    expect(reports[QUIET_RESCANS].newIssues.length).toBeGreaterThan(0);
+    scanner.disconnectMutationObserver();
+  });
+
+  it("brings a rescan that is already waiting forward", async (): Promise<void> => {
+    const { scanner, reports, box } = await settleIntoBackoff();
+    box.insertAdjacentHTML("afterend", "<img src='a.png'>");
+    await waitFor(40);
+    window.dispatchEvent(new window.Event("pointerdown"));
+    await waitFor(PROMPT_MS);
+    expect(reports).toHaveLength(QUIET_RESCANS + 1);
+    scanner.disconnectMutationObserver();
+  });
+
+  it("stops listening for input after disconnect", async (): Promise<void> => {
+    const { scanner } = await settleIntoBackoff();
+    const remove: ReturnType<typeof vi.spyOn> = vi.spyOn(
+      window,
+      "removeEventListener",
+    );
+    scanner.disconnectMutationObserver();
+    expect(
+      remove.mock.calls.map((call: unknown[]): string => String(call[0])),
+    ).toEqual(expect.arrayContaining(["pointerdown", "keydown"]));
+  });
+});

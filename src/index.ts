@@ -238,11 +238,11 @@ export const VERSION = "1.1.0" as const;
 export const init = (options: ScannerOptions = {}): void => {
   console.log(
     "%c Made by Yaron Koresh ",
-    "background:#4CAF50;color:white;font-size:1em;font-weight:bold;padding:5px 10px;border-radius:3px;",
+    "background:#1565c0;color:white;font-size:1em;font-weight:bold;padding:5px 10px;border-radius:3px;",
   );
   console.log(
     `%c Accessibility Resolver v${VERSION} - ESM Edition `,
-    "background:#1976d2;color:white;font-size:0.9em;padding:3px 8px;border-radius:3px;",
+    "background:#1565c0;color:white;font-size:0.9em;padding:3px 8px;border-radius:3px;",
   );
 
   const scanner: AccessibilityScanner = new AccessibilityScanner({
@@ -255,11 +255,14 @@ export const init = (options: ScannerOptions = {}): void => {
   scanner
     .scan()
     .then((report: ScanReport): void => {
-      (
-        window as unknown as { accessibilityScanGlobalResults: typeof report }
-      ).accessibilityScanGlobalResults = report;
+      const store = (latest: ScanReport): void => {
+        (
+          window as unknown as { accessibilityScanGlobalResults: ScanReport }
+        ).accessibilityScanGlobalResults = latest;
+      };
+      store(report);
 
-      scanner.setupMutationObserver();
+      scanner.setupMutationObserver(store);
       return void 0;
     })
     .catch((error: unknown): void => {

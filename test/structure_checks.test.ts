@@ -322,3 +322,29 @@ describe("duplicate ids", (): void => {
     ).toEqual(["UL", "P"]);
   });
 });
+
+describe("audio that the browser does not draw", (): void => {
+  const hidePlayers = "<style>audio:not([controls]){display:none}</style>";
+
+  it("reports autoplaying audio without controls", (): void => {
+    expect(run(`${hidePlayers}<audio autoplay src='a.mp3'></audio>`)).toEqual([
+      "1.4.2 <audio> plays sound automatically and has no controls",
+    ]);
+  });
+
+  it("reports autoplaying audio inside a hidden container", (): void => {
+    expect(
+      run(
+        "<div style='display:none'><audio autoplay src='a.mp3'></audio></div>",
+      ),
+    ).toEqual(["1.4.2 <audio> plays sound automatically and has no controls"]);
+  });
+
+  it("passes muted or manually started audio", (): void => {
+    expect(
+      run(
+        `${hidePlayers}<audio autoplay muted src='a.mp3'></audio><audio src='b.mp3'></audio>`,
+      ),
+    ).toEqual([]);
+  });
+});

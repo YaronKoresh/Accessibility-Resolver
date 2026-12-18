@@ -10,10 +10,10 @@ import {
   type RenderedBackdrop,
   requestBackdropRender,
   requestImageElementRender,
-  sampleRegion,
+  sampleRegions,
   waitForBackdropRenders,
 } from "./backdrop-render";
-import { getComposedParent } from "./visibility";
+import { type BoxRect, getComposedParent } from "./visibility";
 
 export interface Backdrop {
   colors: RGBAColor[];
@@ -33,6 +33,32 @@ const GRADIENT_COLOR: RegExp = /rgba?\([^()]*\)|#[0-9a-f]{3,8}\b/gi;
 export const waitForBackdropImages: (timeoutMs: number) => Promise<boolean> =
   waitForBackdropRenders;
 
+const TEXT_NODE = 3 as const;
+const MAX_TEXT_LINES = 8 as const;
+
+const readTextRegions = (subject: Element): BoxRect[] | null => {
+  const owner: Document = subject.ownerDocument;
+  if (typeof owner.createRange !== "function") return null;
+  const lines: BoxRect[] = [];
+  for (const node of Array.from(subject.childNodes)) {
+    if (node.nodeType !== TEXT_NODE || !(node.textContent ?? "").trim()) {
+      continue;
+    }
+    const range: Range = owner.createRange();
+    range.selectNodeContents(node);
+    if (typeof range.getClientRects !== "function") return null;
+    for (const line of Array.from(range.getClientRects())) {
+      if (line.width > 0 && line.height > 0) lines.push(line);
+    }
+  }
+  return lines.length > 0 && lines.length <= MAX_TEXT_LINES ? lines : null;
+};
+
+const regionsOf = (subject: Element, isTextOnly: boolean): BoxRect[] =>
+  (isTextOnly ? readTextRegions(subject) : null) ?? [
+    subject.getBoundingClientRect(),
+  ];
+
 const overlay = (colors: RGBAColor[], base: RGBAColor): RGBAColor[] =>
   colors.map((color: RGBAColor): RGBAColor => blendColors(color, base));
 
@@ -40,6 +66,7 @@ const readImageLayer = (
   element: Element,
   style: CSSStyleDeclaration,
   subject: Element,
+  isTextOnly: boolean,
 ): Backdrop => {
   const base: RGBAColor = getEffectiveBackgroundColorOfElement(element);
   const rendered: RenderedBackdrop | null | undefined = requestBackdropRender(
@@ -47,10 +74,10 @@ const readImageLayer = (
     style,
   );
   const sampled: RGBAColor[] | null = rendered
-    ? sampleRegion(
+    ? sampleRegions(
         rendered,
         element.getBoundingClientRect(),
-        subject.getBoundingClientRect(),
+        regionsOf(subject, isTextOnly),
       )
     : null;
   if (sampled) {
@@ -177,16 +204,20 @@ const findLayerBehind = (subject: Element): BehindLayer | null => {
   );
 };
 
-const readMediaElement = (media: Element, subject: Element): Backdrop => {
+const readMediaElement = (
+  media: Element,
+  subject: Element,
+  isTextOnly: boolean,
+): Backdrop => {
   const rendered: RenderedBackdrop | null | undefined =
     media.tagName.toLowerCase() === "img"
       ? requestImageElementRender(media)
       : readMediaFrame(media);
   const sampled: RGBAColor[] | null = rendered
-    ? sampleRegion(
+    ? sampleRegions(
         rendered,
         media.getBoundingClientRect(),
-        subject.getBoundingClientRect(),
+        regionsOf(subject, isTextOnly),
       )
     : null;
   return {
@@ -198,11 +229,17 @@ const readMediaElement = (media: Element, subject: Element): Backdrop => {
   };
 };
 
-const readLayerBehind = (layer: Element, subject: Element): Backdrop => {
-  if (layer.matches(MEDIA_SELECTOR)) return readMediaElement(layer, subject);
+const readLayerBehind = (
+  layer: Element,
+  subject: Element,
+  isTextOnly: boolean,
+): Backdrop => {
+  if (layer.matches(MEDIA_SELECTOR)) {
+    return readMediaElement(layer, subject, isTextOnly);
+  }
   const style: CSSStyleDeclaration = window.getComputedStyle(layer);
   if (style.backgroundImage && style.backgroundImage !== "none") {
-    return readImageLayer(layer, style, subject);
+    return readImageLayer(layer, style, subject, isTextOnly);
   }
   return {
     colors: [parseCssColorString(style.backgroundColor)],
@@ -216,6 +253,7 @@ const readLayerBehind = (layer: Element, subject: Element): Backdrop => {
 export const getBackdrop = (
   element: Element,
   subject: Element = element,
+  isTextOnly: boolean = false,
 ): Backdrop => {
   const layers: RGBAColor[] = [];
   let backdrop: Backdrop | null = null;
@@ -223,14 +261,14 @@ export const getBackdrop = (
   let current: Element | null = element;
   while (current && !backdrop) {
     if (behind && current.contains(behind.element)) {
-      backdrop = readLayerBehind(behind.element, subject);
+      backdrop = readLayerBehind(behind.element, subject, isTextOnly);
       layers.push(...behind.overlays);
       break;
     }
     const style: CSSStyleDeclaration = window.getComputedStyle(current);
     const backgroundImage: string = style.backgroundImage;
     if (backgroundImage && backgroundImage !== "none") {
-      backdrop = readImageLayer(current, style, subject);
+      backdrop = readImageLayer(current, style, subject, isTextOnly);
       break;
     }
     const color: RGBAColor = parseCssColorString(style.backgroundColor);

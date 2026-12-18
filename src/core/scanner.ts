@@ -53,6 +53,7 @@ import {
 } from "./aria-validator";
 import {
   getShadowRoot,
+  setShadowDepthLimit,
   type ShadowDOMTraversalResult,
   traverseShadowDOM,
 } from "./shadow-dom";
@@ -204,14 +205,44 @@ const SEVERITY_ORDER: IssueSeverity[] = [
   "Info",
 ];
 
+const REPORT_COLORS: {
+  ok: string;
+  info: string;
+  warning: string;
+  severe: string;
+  critical: string;
+  neutral: string;
+} = {
+  ok: "#2e7d32",
+  info: "#1565c0",
+  warning: "#f9a825",
+  severe: "#ef6c00",
+  critical: "#c62828",
+  neutral: "#546e7a",
+};
+
 const SEVERITY_COLORS: Record<IssueSeverity, string> = {
-  Critical: "#c62828",
-  Moderate: "#ef6c00",
-  Minor: "#0277bd",
-  Info: "#546e7a",
+  Critical: REPORT_COLORS.critical,
+  Moderate: REPORT_COLORS.severe,
+  Minor: REPORT_COLORS.warning,
+  Info: REPORT_COLORS.info,
+};
+
+const getWorstOpenColor = (issues: AccessibilityIssue[]): string => {
+  for (const severity of SEVERITY_ORDER) {
+    const isOpen: boolean = issues.some(
+      (issue: AccessibilityIssue): boolean =>
+        issue.severity === severity &&
+        !issue.isAutofixed &&
+        issue.isBeyondTarget !== true,
+    );
+    if (isOpen) return SEVERITY_COLORS[severity];
+  }
+  return REPORT_COLORS.ok;
 };
 
 const MAX_RESCAN_BACKOFF_STEPS = 4 as const;
+const USER_INPUT_EVENTS: ReadonlyArray<string> = ["pointerdown", "keydown"];
 const RESCAN_MAX_WAIT_FACTOR = 2 as const;
 const MOTION_SAMPLE_GAP_MS = 50 as const;
 const MOTION_SETTLE_POLL_MS = 100 as const;
@@ -243,6 +274,33 @@ export const describeElement = (element: Element): string => {
   return description.length > ELEMENT_DESCRIPTION_MAX_LENGTH
     ? `${description.slice(0, ELEMENT_DESCRIPTION_MAX_LENGTH)}...`
     : description;
+};
+
+const groupSameIssues = (
+  issues: AccessibilityIssue[],
+): AccessibilityIssue[][] => {
+  const buckets: Map<string, AccessibilityIssue[]> = new Map<
+    string,
+    AccessibilityIssue[]
+  >();
+  for (const issue of issues) {
+    const key: string = [
+      issue.wcagGuideline ?? "",
+      issue.message,
+      issue.recommendation ?? "",
+    ].join("\n");
+    const bucket: AccessibilityIssue[] | undefined = buckets.get(key);
+    if (bucket) bucket.push(issue);
+    else buckets.set(key, [issue]);
+  }
+  return [...buckets.values()].sort(
+    (a: AccessibilityIssue[], b: AccessibilityIssue[]): number =>
+      (a[0].wcagGuideline ?? "").localeCompare(
+        b[0].wcagGuideline ?? "",
+        undefined,
+        { numeric: true },
+      ),
+  );
 };
 
 const logElements = (issue: AccessibilityIssue): void => {
@@ -685,6 +743,7 @@ export class AccessibilityScanner {
   private lastScanMs: number = 0;
   private quietRescans: number = 0;
   private requestRescan: (() => void) | null = null;
+  private userInputListener: (() => void) | null = null;
   private motionTracker: MotionTracker = createMotionTracker({
     onMotion: (): void => {
       this.requestRescan?.();
@@ -710,6 +769,7 @@ export class AccessibilityScanner {
   ): Promise<ScanReport> {
     if (this.options.waitForMotion) await waitForMotionToSettle(root);
     setFocusProbeEnabled(this.options.probeFocus);
+    setShadowDepthLimit(this.options.maxShadowDepth);
     const startTime: number = performance.now();
     const gathered: AccessibilityIssue[] = [];
     const target: ConformanceTarget = resolveConformanceTarget(
@@ -754,7 +814,7 @@ export class AccessibilityScanner {
       ) {
         console.log(
           `%c[Shadow DOM] Found ${report.shadowDOMInfo.shadowRootsCount} shadow root(s), max depth: ${report.shadowDOMInfo.maxDepthReached}`,
-          "color: #6a1b9a",
+          `color: ${REPORT_COLORS.info}`,
         );
       }
     }
@@ -823,15 +883,16 @@ export class AccessibilityScanner {
       newIssues: AccessibilityIssue[];
       resolvedIssues: AccessibilityIssue[];
     } = compareIssues(this.hasScanned ? this.issues : [], collected);
-    const isRepeatedQuietRescan: boolean =
+    const isUnchangedRescan: boolean =
       isRescan &&
-      this.quietRescans > 0 &&
       changes.newIssues.length === 0 &&
       changes.resolvedIssues.length === 0;
+    const isRepeatedQuietRescan: boolean =
+      isUnchangedRescan && this.quietRescans > 0;
     const logsResults: boolean =
       this.options.logResults && !isRepeatedQuietRescan;
 
-    if (logsResults) {
+    if (logsResults && !isUnchangedRescan) {
       const summary: {
         total: number;
         passed: number;
@@ -845,8 +906,8 @@ export class AccessibilityScanner {
       ).length;
       const open: number = summary.failed - fixed;
       console.log(
-        `%c[${describeConformanceTarget(target)}] ${summary.total} element checks: ${summary.passed} passed, ${fixed} fixed, ${open} still failing`,
-        open > 0 ? "color: #c62828" : "color: #2e7d32",
+        `%c[${describeConformanceTarget(target)}] ${summary.total} focus and target size checks: ${summary.passed} passed, ${fixed} fixed, ${open} still failing`,
+        `color: ${open > 0 ? REPORT_COLORS.severe : REPORT_COLORS.info}`,
       );
 
       if (summary.targetSizeIssues > 0) {
@@ -993,7 +1054,7 @@ export class AccessibilityScanner {
   private logReport(report: ScanReport): void {
     console.log(
       "\n%c Accessibility Scan Report ",
-      "font-size:1.3em;font-weight:bold;color:#003973;padding:5px;background:#e3f2fd;border-bottom:2px solid #003973;",
+      `font-size:1.3em;font-weight:bold;color:${REPORT_COLORS.info};padding:5px;background:#e3f2fd;border-bottom:2px solid ${REPORT_COLORS.info};`,
     );
     const fixedTotal: number = this.fixedHistory.length;
     const openTotal: number = report.unresolvedCount;
@@ -1004,19 +1065,19 @@ export class AccessibilityScanner {
     );
     console.log(
       `%cAuto-Fixed: %c${fixedTotal}`,
-      "font-weight:bold;color:green;",
-      `font-weight:normal;color:${fixedTotal > 0 ? "green" : "grey"};`,
+      "font-weight:bold;",
+      `font-weight:normal;color:${fixedTotal > 0 ? REPORT_COLORS.ok : REPORT_COLORS.neutral};`,
     );
     console.log(
       `%cStill Open: %c${openTotal}`,
-      "font-weight:bold;color:red;",
-      `font-weight:normal;color:${openTotal > 0 ? "red" : "green"};`,
+      "font-weight:bold;",
+      `font-weight:bold;color:${getWorstOpenColor(report.issues)};`,
     );
     if (report.beyondTargetCount > 0) {
       console.log(
         `%cBeyond ${describeConformanceTarget(report.conformanceTarget)}: %c${report.beyondTargetCount} (listed as Info, not counted as open, not auto-fixed)`,
-        "font-weight:bold;color:#546e7a;",
-        "font-weight:normal;color:#546e7a;",
+        `font-weight:bold;color:${REPORT_COLORS.info};`,
+        `font-weight:normal;color:${REPORT_COLORS.info};`,
       );
     }
     console.log(
@@ -1031,7 +1092,7 @@ export class AccessibilityScanner {
     if (openTotal === 0) {
       console.log(
         "%cNo open issues in the checks that ran. Other WCAG criteria are not checked.",
-        "color:green;font-weight:bold;font-size:1.1em;",
+        `color:${REPORT_COLORS.ok};font-weight:bold;font-size:1.1em;`,
       );
     }
   }
@@ -1045,13 +1106,13 @@ export class AccessibilityScanner {
     if (newOpenCount === 0 && newFixedCount === 0 && resolvedCount === 0) {
       console.log(
         "%c[Rescan] No change since the previous scan. The report above is still current.",
-        "font-weight:bold;color:#003973;",
+        `font-weight:bold;color:${REPORT_COLORS.info};`,
       );
       return;
     }
     console.log(
       `%c[Rescan] Changes since the previous scan: ${newOpenCount} new open, ${newFixedCount} newly fixed, ${resolvedCount} resolved.`,
-      "font-weight:bold;color:#003973;",
+      `font-weight:bold;color:${REPORT_COLORS.info};`,
     );
     this.logReport(report);
   }
@@ -1060,7 +1121,7 @@ export class AccessibilityScanner {
     if (issues.length === 0) return;
     console.groupCollapsed(
       `%c Auto-Fixed: ${issues.length} `,
-      "color:white;background-color:#2e7d32;padding:3px 7px;border-radius:3px;font-weight:bold;",
+      `color:white;background-color:${REPORT_COLORS.ok};padding:3px 7px;border-radius:3px;font-weight:bold;`,
     );
     for (const issue of issues) {
       console.log(`%cFound: %c${issue.message}`, "font-weight:bold;", "");
@@ -1068,13 +1129,13 @@ export class AccessibilityScanner {
       if (issue.wcagGuideline)
         console.log(
           `%cWCAG: %c${issue.wcagGuideline} (${issue.wcagLevel})`,
-          "font-style:italic;color:#311b92;",
+          `font-style:italic;color:${REPORT_COLORS.neutral};`,
           "",
         );
       if (issue.fix) {
         console.log(
           `%cFix: %c${issue.fix.description}`,
-          "font-style:italic;color:#2e7d32;",
+          `font-style:italic;color:${REPORT_COLORS.ok};`,
           "",
         );
         if (issue.fix.changes.length === 0) {
@@ -1186,25 +1247,30 @@ export class AccessibilityScanner {
       if (issues.length > 0) {
         console.groupCollapsed(
           `%c ${severity}: ${issues.length} `,
-          `color:white;background-color:${SEVERITY_COLORS[severity]};padding:3px 7px;border-radius:3px;font-weight:bold;`,
+          `color:${severity === "Minor" ? "black" : "white"};background-color:${SEVERITY_COLORS[severity]};padding:3px 7px;border-radius:3px;font-weight:bold;`,
         );
 
-        for (const issue of issues) {
-          console.log(`%cMessage: %c${issue.message}`, "font-weight:bold;", "");
-          logElements(issue);
-          if (issue.recommendation)
+        for (const bucket of groupSameIssues(issues)) {
+          const first: AccessibilityIssue = bucket[0];
+          const criterion: string = first.wcagGuideline
+            ? `${first.wcagGuideline} (${first.wcagLevel}) · `
+            : "";
+          const count: string =
+            bucket.length > 1 ? ` · ${bucket.length} places` : "";
+          console.groupCollapsed(
+            `%c${criterion}%c${first.message}%c${count}`,
+            `font-weight:bold;color:${REPORT_COLORS.neutral};`,
+            "font-weight:normal;",
+            "font-weight:bold;",
+          );
+          if (first.recommendation)
             console.log(
-              `%cRecommendation: %c${issue.recommendation}`,
-              "font-style:italic;color:#01579b;",
+              `%cRecommendation: %c${first.recommendation}`,
+              `font-style:italic;color:${REPORT_COLORS.info};`,
               "",
             );
-          if (issue.wcagGuideline)
-            console.log(
-              `%cWCAG: %c${issue.wcagGuideline} (${issue.wcagLevel})`,
-              "font-style:italic;color:#311b92;",
-              "",
-            );
-          console.log("---");
+          for (const issue of bucket) logElements(issue);
+          console.groupEnd();
         }
 
         console.groupEnd();
@@ -1234,6 +1300,25 @@ export class AccessibilityScanner {
       : [];
     for (const shadowRoot of this.observedShadowRoots) {
       observer.observe(shadowRoot, MUTATION_OBSERVER_OPTIONS);
+    }
+  }
+
+  private clearUserInputListener(): void {
+    if (!this.userInputListener) return;
+    for (const type of USER_INPUT_EVENTS) {
+      window.removeEventListener(type, this.userInputListener, {
+        capture: true,
+      });
+    }
+    this.userInputListener = null;
+  }
+
+  private watchUserInput(listener: () => void): void {
+    this.clearUserInputListener();
+    if (typeof window.addEventListener !== "function") return;
+    this.userInputListener = listener;
+    for (const type of USER_INPUT_EVENTS) {
+      window.addEventListener(type, listener, { capture: true, passive: true });
     }
   }
 
@@ -1277,9 +1362,9 @@ export class AccessibilityScanner {
         async (): Promise<void> => {
           this.mutationDebounceTimeout = null;
           if (this.quietRescans === 0) {
-            console.warn(
+            console.log(
               "%cDOM has changed. Re-running accessibility scan...",
-              "color:orange;font-weight:bold;",
+              `color:${REPORT_COLORS.info};font-weight:bold;`,
             );
           }
           observer.disconnect();
@@ -1308,6 +1393,11 @@ export class AccessibilityScanner {
 
     const observer: MutationObserver = new MutationObserver(scheduleRescan);
     this.requestRescan = scheduleRescan;
+    this.watchUserInput((): void => {
+      if (this.quietRescans === 0) return;
+      this.quietRescans = 0;
+      if (this.mutationDebounceTimeout !== null) scheduleRescan();
+    });
 
     this.mutationObserver = observer;
     this.attachMutationObserver(observer, root);
@@ -1334,6 +1424,7 @@ export class AccessibilityScanner {
   disconnectMutationObserver(): void {
     this.quietRescans = 0;
     this.requestRescan = null;
+    this.clearUserInputListener();
     this.clearMutationDebounce();
     this.clearShadowAttachListener();
     if (this.mutationObserver) {
