@@ -1240,6 +1240,28 @@ var resolveOffset = (token, available, drawn) => {
   if (Number.isNaN(value)) return (available - drawn) / 2;
   return token.endsWith("%") ? (available - drawn) * value / 100 : value;
 };
+var fillRepeatedLayer = (context, image, tile, area, scale) => {
+  const naturalWidth = image.naturalWidth;
+  const naturalHeight = image.naturalHeight;
+  if (!naturalWidth || !naturalHeight) return false;
+  if (typeof context.createPattern !== "function") return false;
+  const pattern = context.createPattern(image, "repeat");
+  if (!pattern) return false;
+  const ratioX = tile.width / naturalWidth;
+  const ratioY = tile.height / naturalHeight;
+  context.save();
+  context.translate(tile.left * scale, tile.top * scale);
+  context.scale(ratioX * scale, ratioY * scale);
+  context.fillStyle = pattern;
+  context.fillRect(
+    (area.left - tile.left) / ratioX,
+    (area.top - tile.top) / ratioY,
+    area.width / ratioX,
+    area.height / ratioY
+  );
+  context.restore();
+  return true;
+};
 var drawImageLayer = (context, layer, image, box, scale) => {
   const [width, height] = resolveSize(layer.size, box, image);
   if (width <= 0 || height <= 0) return;
@@ -1249,6 +1271,30 @@ var drawImageLayer = (context, layer, image, box, scale) => {
   const repeats = layer.repeat.split(/\s+/);
   const repeatsX = repeats[0] === "repeat" || repeats[0] === "repeat-x";
   const repeatsY = (repeats[1] ?? repeats[0]) === "repeat" || repeats[0] === "repeat-y";
+  if (repeatsX || repeatsY) {
+    const areaLeft = repeatsX ? 0 : left;
+    const areaTop = repeatsY ? 0 : top;
+    const areaWidth = repeatsX ? box.width : width;
+    const areaHeight = repeatsY ? box.height : height;
+    const isFilled = fillRepeatedLayer(
+      context,
+      image,
+      {
+        left,
+        top,
+        width,
+        height
+      },
+      {
+        left: areaLeft,
+        top: areaTop,
+        width: areaWidth,
+        height: areaHeight
+      },
+      scale
+    );
+    if (isFilled) return;
+  }
   const startX = repeatsX ? left - Math.ceil(left / width) * width : left;
   const startY = repeatsY ? top - Math.ceil(top / height) * height : top;
   let tiles = 0;

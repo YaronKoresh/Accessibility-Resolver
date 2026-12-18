@@ -18,7 +18,7 @@ interface RenderEntry {
   value: RenderedBackdrop | null | undefined;
 }
 
-interface LayerStyle {
+export interface LayerStyle {
   image: string;
 
   size: string;
@@ -191,7 +191,36 @@ const resolveOffset = (
     : value;
 };
 
-const drawImageLayer = (
+const fillRepeatedLayer = (
+  context: CanvasRenderingContext2D,
+  image: HTMLImageElement,
+  tile: BoxRect,
+  area: BoxRect,
+  scale: number,
+): boolean => {
+  const naturalWidth: number = image.naturalWidth;
+  const naturalHeight: number = image.naturalHeight;
+  if (!naturalWidth || !naturalHeight) return false;
+  if (typeof context.createPattern !== "function") return false;
+  const pattern: CanvasPattern | null = context.createPattern(image, "repeat");
+  if (!pattern) return false;
+  const ratioX: number = tile.width / naturalWidth;
+  const ratioY: number = tile.height / naturalHeight;
+  context.save();
+  context.translate(tile.left * scale, tile.top * scale);
+  context.scale(ratioX * scale, ratioY * scale);
+  context.fillStyle = pattern;
+  context.fillRect(
+    (area.left - tile.left) / ratioX,
+    (area.top - tile.top) / ratioY,
+    area.width / ratioX,
+    area.height / ratioY,
+  );
+  context.restore();
+  return true;
+};
+
+export const drawImageLayer = (
   context: CanvasRenderingContext2D,
   layer: LayerStyle,
   image: HTMLImageElement,
@@ -208,6 +237,34 @@ const drawImageLayer = (
     repeats[0] === "repeat" || repeats[0] === "repeat-x";
   const repeatsY: boolean =
     (repeats[1] ?? repeats[0]) === "repeat" || repeats[0] === "repeat-y";
+  if (repeatsX || repeatsY) {
+    const areaLeft: number = repeatsX ? 0 : left;
+    const areaTop: number = repeatsY ? 0 : top;
+    const areaWidth: number = repeatsX ? box.width : width;
+    const areaHeight: number = repeatsY ? box.height : height;
+    const isFilled: boolean = fillRepeatedLayer(
+      context,
+      image,
+      {
+        left,
+        top,
+        right: left + width,
+        bottom: top + height,
+        width,
+        height,
+      },
+      {
+        left: areaLeft,
+        top: areaTop,
+        right: areaLeft + areaWidth,
+        bottom: areaTop + areaHeight,
+        width: areaWidth,
+        height: areaHeight,
+      },
+      scale,
+    );
+    if (isFilled) return;
+  }
   const startX: number = repeatsX
     ? left - Math.ceil(left / width) * width
     : left;
