@@ -233,7 +233,7 @@ export const exportIssues: () => AccessibilityIssue[] = _exportIssues;
 
 export type { ScanReport, ScannerOptions } from "./core/scanner";
 
-export const VERSION = "1.1.0" as const;
+export const VERSION = "1.2.0" as const;
 
 export const init = (options: ScannerOptions = {}): void => {
   console.log(

@@ -5848,7 +5848,7 @@ var clearIssues2 = clearIssues;
 var getIssues2 = getIssues;
 var quickScan2 = quickScan;
 var exportIssues2 = exportIssues;
-var VERSION = "1.1.0";
+var VERSION = "1.2.0";
 var init = (options = {}) => {
   console.log(
     "%c Made by Yaron Koresh ",

@@ -12,7 +12,7 @@ By **Yaron Koresh** · [MIT License](LICENSE)
 **CDN** (auto-runs, exposes `AccessibilityResolver`):
 
 ```html
-<script src="https://cdn.jsdelivr.net/gh/YaronKoresh/Accessibility-Resolver@v1.1.0/dist/index.js" defer></script>
+<script src="https://cdn.jsdelivr.net/gh/YaronKoresh/Accessibility-Resolver@v1.2.0/dist/index.js" defer></script>
 ```
 
 Configure before loading via `window.accessibilityResolverOptions`.
