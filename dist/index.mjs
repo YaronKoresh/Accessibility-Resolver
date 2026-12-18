@@ -4292,6 +4292,7 @@ var mediaFindings = (element) => {
   }
   return findings;
 };
+var isBackgroundAudio = (element) => tagOf(element) === "audio" && !element.hasAttribute("controls");
 var carouselFindings = (element) => {
   if (!element.matches(AUTOPLAY_CAROUSEL_SELECTOR)) return [];
   const hasPauseControl2 = Array.from(
@@ -4344,6 +4345,10 @@ var runStructureChecks = (root = document, includeShadowDOM = true, checksPage =
   findings.push(...checkDuplicateIds(elements));
   for (const element of elements) {
     if (!element.closest("body") && !(element.getRootNode() instanceof ShadowRoot)) {
+      continue;
+    }
+    if (isBackgroundAudio(element)) {
+      findings.push(...mediaFindings(element));
       continue;
     }
     if (!computeElementRendered(element) || !isExposed(element)) continue;

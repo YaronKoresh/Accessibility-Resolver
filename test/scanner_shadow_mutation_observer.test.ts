@@ -41,6 +41,17 @@ const waitFor = (ms: number): Promise<void> =>
     setTimeout(resolve, ms);
   });
 
+const waitForReports = async (
+  reports: ScanReport[],
+  count: number,
+): Promise<void> => {
+  for (let waited: number = 0; waited < 3000; waited += 20) {
+    if (reports.length >= count) break;
+    await waitFor(20);
+  }
+  await waitFor(60);
+};
+
 const watch = (
   options: {
     autoFix?: boolean;
@@ -108,11 +119,11 @@ describe("scanner mutation observer in shadow roots", (): void => {
       document.body,
       "<input id='box' role='combobox' aria-expanded='false' />",
     );
-    await waitFor(100);
+    await waitForReports(reports, 1);
     expect(reports.length).toBe(1);
     expect(scanner.getObservedShadowRoots()).toEqual([shadow]);
     shadow.getElementById("box")!.setAttribute("aria-expanded", "true");
-    await waitFor(100);
+    await waitForReports(reports, 2);
     scanner.disconnectMutationObserver();
     expect(reports.length).toBe(2);
   });
