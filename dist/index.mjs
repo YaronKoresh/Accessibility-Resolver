@@ -3537,10 +3537,21 @@ var checkTextContrast = (element) => measureTextContrast(element).result;
 var checkPlaceholderContrast = (element) => measurePlaceholderContrast(element).result;
 var showsPlaceholder = (element) => clean(element.getAttribute("placeholder")) !== "" && (element.value ?? "") === "";
 var collect = (selector, root, includeShadowDOM) => includeShadowDOM ? querySelectorAllWithShadow(selector, root) : Array.from(root.querySelectorAll(selector));
+var findShownImage = (element) => {
+  if (element.tagName.toLowerCase() !== "area") return element;
+  const name = clean(element.closest("map")?.getAttribute("name"));
+  if (!name) return null;
+  const scope = element.getRootNode();
+  if (typeof scope.querySelectorAll !== "function") return null;
+  return Array.from(scope.querySelectorAll("img[usemap], object[usemap]")).find(
+    (image) => clean(image.getAttribute("usemap")).replace(/^#/, "") === name && !isHiddenFromAssistiveTechnology(image)
+  ) ?? null;
+};
 var runContentChecks = (root = document, includeShadowDOM = true) => {
   const results = [];
   for (const element of collect(IMAGE_SELECTOR, root, includeShadowDOM)) {
-    if (isHiddenFromAssistiveTechnology(element)) continue;
+    const shown = findShownImage(element);
+    if (!shown || isHiddenFromAssistiveTechnology(shown)) continue;
     results.push(checkImageAlternative(element));
   }
   for (const element of collect(
