@@ -76,7 +76,7 @@ describe("scanner console report", (): void => {
     expect(summary?.[0]).toContain(
       "6 focus and target size checks: 2 passed, 4 fixed, 0 still failing",
     );
-    expect(summary?.[1]).toBe("color: #2e7d32");
+    expect(summary?.[1]).toBe("color: #1565c0");
     expect(findLine(lines, "Issues Found: %c4")).toBeDefined();
     expect(findLine(lines, "Still Open: %c0")).toBeDefined();
     expect(findLine(lines, "in the checks that ran")).toBeDefined();

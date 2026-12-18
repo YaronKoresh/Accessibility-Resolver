@@ -5350,7 +5350,7 @@ var AccessibilityScanner = class {
       const open = summary.failed - fixed;
       console.log(
         `%c[${describeConformanceTarget(target)}] ${summary.total} focus and target size checks: ${summary.passed} passed, ${fixed} fixed, ${open} still failing`,
-        `color: ${open > 0 ? REPORT_COLORS.severe : REPORT_COLORS.ok}`
+        `color: ${open > 0 ? REPORT_COLORS.severe : REPORT_COLORS.info}`
       );
       if (summary.targetSizeIssues > 0) {
         console.log(
