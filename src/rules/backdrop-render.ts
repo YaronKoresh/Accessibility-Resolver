@@ -1,4 +1,8 @@
-import { getEffectiveBackgroundColorOfElement, type RGBAColor } from "../utils";
+import {
+  getEffectiveBackgroundColorOfElement,
+  parseCssColorString,
+  type RGBAColor,
+} from "../utils";
 
 import type { BoxRect } from "./visibility";
 
@@ -379,11 +383,47 @@ const requestRender = (
   return undefined;
 };
 
+const OVERLAY_PSEUDO_ELEMENTS: ReadonlyArray<string> = ["::after", "::before"];
+const OVERLAY_POSITIONS: ReadonlyArray<string> = ["absolute", "fixed"];
+const EDGE_INSET = "0px" as const;
+
+const isCoveringOverlay = (style: CSSStyleDeclaration): boolean =>
+  style.content !== "" &&
+  style.content !== "none" &&
+  style.content !== "normal" &&
+  style.display !== "none" &&
+  style.visibility !== "hidden" &&
+  OVERLAY_POSITIONS.includes(style.position) &&
+  [style.top, style.right, style.bottom, style.left].every(
+    (inset: string): boolean => inset === EDGE_INSET,
+  ) &&
+  Number.parseFloat(style.opacity || "1") === 1 &&
+  !(Number.parseInt(style.zIndex, 10) < 0);
+
+export const readOverlayLayers = (element: Element): LayerStyle[] => {
+  const layers: LayerStyle[] = [];
+  for (const pseudo of OVERLAY_PSEUDO_ELEMENTS) {
+    const style: CSSStyleDeclaration = window.getComputedStyle(element, pseudo);
+    if (!isCoveringOverlay(style)) continue;
+    layers.push(...readLayers(style));
+    const color: string = style.backgroundColor;
+    if (parseCssColorString(color)[3] > 0) {
+      layers.push({
+        image: `linear-gradient(${color}, ${color})`,
+        size: "auto",
+        position: "0% 0%",
+        repeat: "no-repeat",
+      });
+    }
+  }
+  return layers;
+};
+
 export const requestBackdropRender = (
   element: Element,
   style: CSSStyleDeclaration,
 ): RenderedBackdrop | null | undefined =>
-  requestRender(element, readLayers(style));
+  requestRender(element, [...readOverlayLayers(element), ...readLayers(style)]);
 
 const OBJECT_FIT_SIZES: Readonly<Record<string, string>> = {
   cover: "cover",

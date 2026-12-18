@@ -1390,7 +1390,31 @@ var requestRender = (element, layers) => {
   pendingRenders.add(job);
   return void 0;
 };
-var requestBackdropRender = (element, style) => requestRender(element, readLayers(style));
+var OVERLAY_PSEUDO_ELEMENTS = ["::after", "::before"];
+var OVERLAY_POSITIONS = ["absolute", "fixed"];
+var EDGE_INSET = "0px";
+var isCoveringOverlay = (style) => style.content !== "" && style.content !== "none" && style.content !== "normal" && style.display !== "none" && style.visibility !== "hidden" && OVERLAY_POSITIONS.includes(style.position) && [style.top, style.right, style.bottom, style.left].every(
+  (inset) => inset === EDGE_INSET
+) && Number.parseFloat(style.opacity || "1") === 1 && !(Number.parseInt(style.zIndex, 10) < 0);
+var readOverlayLayers = (element) => {
+  const layers = [];
+  for (const pseudo of OVERLAY_PSEUDO_ELEMENTS) {
+    const style = window.getComputedStyle(element, pseudo);
+    if (!isCoveringOverlay(style)) continue;
+    layers.push(...readLayers(style));
+    const color = style.backgroundColor;
+    if (parseCssColorString(color)[3] > 0) {
+      layers.push({
+        image: `linear-gradient(${color}, ${color})`,
+        size: "auto",
+        position: "0% 0%",
+        repeat: "no-repeat"
+      });
+    }
+  }
+  return layers;
+};
+var requestBackdropRender = (element, style) => requestRender(element, [...readOverlayLayers(element), ...readLayers(style)]);
 var OBJECT_FIT_SIZES = {
   cover: "cover",
   contain: "contain",
