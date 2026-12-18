@@ -255,11 +255,14 @@ export const init = (options: ScannerOptions = {}): void => {
   scanner
     .scan()
     .then((report: ScanReport): void => {
-      (
-        window as unknown as { accessibilityScanGlobalResults: typeof report }
-      ).accessibilityScanGlobalResults = report;
+      const store = (latest: ScanReport): void => {
+        (
+          window as unknown as { accessibilityScanGlobalResults: ScanReport }
+        ).accessibilityScanGlobalResults = latest;
+      };
+      store(report);
 
-      scanner.setupMutationObserver();
+      scanner.setupMutationObserver(store);
       return void 0;
     })
     .catch((error: unknown): void => {

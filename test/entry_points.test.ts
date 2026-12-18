@@ -162,6 +162,41 @@ describe("package entry points", (): void => {
     expect(observe).toHaveBeenCalledTimes(1);
   });
 
+  it("stores the report of every later rescan when init runs", async (): Promise<void> => {
+    setReadyState("loading");
+    vi.spyOn(console, "log").mockImplementation((): void => {
+      void 0;
+    });
+    vi.spyOn(console, "groupCollapsed").mockImplementation((): void => {
+      void 0;
+    });
+    vi.spyOn(console, "groupEnd").mockImplementation((): void => {
+      void 0;
+    });
+    const library: typeof import("../src/index") = await import("../src/index");
+    const observe: MockInstance = vi.spyOn(
+      library.AccessibilityScanner.prototype,
+      "setupMutationObserver",
+    );
+    observe.mockImplementation((): void => {
+      void 0;
+    });
+
+    library.init();
+    await new Promise((resolve: () => void): void => {
+      setTimeout(resolve, 20);
+    });
+    const onRescan: unknown = observe.mock.calls[0]?.[0];
+    const later: { totalIssues: number } = { totalIssues: 7 };
+    expect(typeof onRescan).toBe("function");
+    (onRescan as (report: unknown) => void)(later);
+
+    expect(
+      (window as unknown as { accessibilityScanGlobalResults?: unknown })
+        .accessibilityScanGlobalResults,
+    ).toBe(later);
+  });
+
   it("passes window.accessibilityResolverOptions to the scan in the auto entry", async (): Promise<void> => {
     setReadyState("loading");
     vi.spyOn(console, "log").mockImplementation((): void => {

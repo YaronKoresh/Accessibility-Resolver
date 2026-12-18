@@ -5701,8 +5701,11 @@ var init = (options = {}) => {
     ...options
   });
   scanner.scan().then((report) => {
-    window.accessibilityScanGlobalResults = report;
-    scanner.setupMutationObserver();
+    const store = (latest) => {
+      window.accessibilityScanGlobalResults = latest;
+    };
+    store(report);
+    scanner.setupMutationObserver(store);
     return void 0;
   }).catch((error) => {
     console.error("Accessibility Resolver failed to initialize:", error);
